@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+BIN=${1:-"$ROOT/target/debug/manufaktur"}
+for tool in bd git python3 unshare sha256sum; do
+  command -v "$tool" >/dev/null || { echo "missing required command: $tool" >&2; exit 1; }
+done
+bd --version | grep -q '^bd version 1\.4\.0 ' || {
+  echo 'this integration test requires Beads CLI v1.4.0' >&2
+  exit 1
+}
+if [[ ! -x "$BIN" ]]; then
+  (cd "$ROOT" && cargo build --quiet)
+fi
+
+T=$(mktemp -d "${TMPDIR:-/tmp}/manufaktur-e2e.XXXXXX")
+REPO="$T/repo"
+STATE="$T/state"
+RUN_PID=''
+cleanup() {
+  local result=$?
+  if [[ -n "$RUN_PID" ]]; then
+    kill -KILL "$RUN_PID" 2>/dev/null || true
+    wait "$RUN_PID" 2>/dev/null || true
+  fi
+  if [[ $result -eq 0 ]]; then
+    rm -rf "$T"
+  else
+    echo "integration test failed; artifacts retained at $T" >&2
+  fi
+  exit "$result"
+}
+trap cleanup EXIT
+
+mkdir -p "$REPO"
+git -C "$REPO" init -q
+git -C "$REPO" config user.email test@example.invalid
+git -C "$REPO" config user.name 'Manufaktur E2E'
+printf 'base\n' > "$REPO/README.md"
+git -C "$REPO" add README.md
+git -C "$REPO" commit -qm base
+
+"$BIN" init --repo "$REPO" --state-dir "$STATE" >/dev/null
+"$BIN" create --repo "$REPO" --state-dir "$STATE" --title blocker --description 'first dependency' >/dev/null
+"$BIN" create --repo "$REPO" --state-dir "$STATE" --title dependent --description 'blocked until blocker closes' >/dev/null
+TASKS=$(BEADS_DIR="$STATE/.beads" bd list --json 2>/dev/null)
+read -r BLOCKER DEPENDENT < <(python3 -c '
+import json,sys
+items=json.load(sys.stdin)
+print(next(i["id"] for i in items if i.get("title")=="blocker"), next(i["id"] for i in items if i.get("title")=="dependent"))
+' <<<"$TASKS")
+"$BIN" depend --repo "$REPO" --state-dir "$STATE" --child "$DEPENDENT" --parent "$BLOCKER" >/dev/null
+READY=$("$BIN" ready --repo "$REPO" --state-dir "$STATE")
+grep -Fq "$BLOCKER" <<<"$READY"
+if grep -Fq "$DEPENDENT" <<<"$READY"; then
+  echo 'dependent item appeared ready before its blocker closed' >&2
+  exit 1
+fi
+
+FIRST=$("$BIN" run-ready --repo "$REPO" --state-dir "$STATE" \
+  --agent-command /bin/sh --agent-arg=-c \
+  --agent-arg='printf "candidate\\n" > result.txt')
+EXEC1=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["execution_id"])' <<<"$FIRST")
+ITEM1=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["work_item"]["id"])' <<<"$FIRST")
+[[ "$ITEM1" == "$BLOCKER" ]]
+"$BIN" verify --repo "$REPO" --state-dir "$STATE" --execution "$EXEC1" \
+  --command /bin/sh --arg=-c --arg='test "$(cat result.txt)" = candidate' >/dev/null
+"$BIN" approve --repo "$REPO" --state-dir "$STATE" --execution "$EXEC1" >/dev/null
+"$BIN" close --repo "$REPO" --state-dir "$STATE" --execution "$EXEC1" \
+  --reason 'integration test passed' >/dev/null
+READY=$("$BIN" ready --repo "$REPO" --state-dir "$STATE")
+grep -Fq "$DEPENDENT" <<<"$READY"
+
+SECOND=$("$BIN" run-ready --repo "$REPO" --state-dir "$STATE" \
+  --agent-command /bin/sh --agent-arg=-c \
+  --agent-arg='printf "dependent\\n" > result.txt')
+EXEC2=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["execution_id"])' <<<"$SECOND")
+ITEM2=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["work_item"]["id"])' <<<"$SECOND")
+[[ "$ITEM2" == "$DEPENDENT" ]]
+"$BIN" verify --repo "$REPO" --state-dir "$STATE" --execution "$EXEC2" \
+  --command /bin/sh --arg=-c --arg='test "$(cat result.txt)" = dependent' >/dev/null
+"$BIN" approve --repo "$REPO" --state-dir "$STATE" --execution "$EXEC2" >/dev/null
+printf 'tampered\n' > "$STATE/worktrees/$EXEC2/result.txt"
+if "$BIN" close --repo "$REPO" --state-dir "$STATE" --execution "$EXEC2" \
+  --reason 'must be refused' >/dev/null 2>&1; then
+  echo 'tampered artifact was incorrectly closed' >&2
+  exit 1
+fi
+STATUS=$("$BIN" status --repo "$REPO" --state-dir "$STATE" --execution "$EXEC2" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
+[[ "$STATUS" == 'awaiting_verification' ]]
+
+RESUME_ITEM=$("$BIN" create --repo "$REPO" --state-dir "$STATE" \
+  --title resume-check --description 'exercise interruption' | awk '{print $NF}')
+RESUME_CMD='if [ -f .resume_started ]; then printf resumed > resumed.txt; else touch .resume_started; sleep 30; fi'
+"$BIN" --timeout-seconds 60 run --repo "$REPO" --state-dir "$STATE" \
+  --work-item "$RESUME_ITEM" --agent-command /bin/sh --agent-arg=-c \
+  --agent-arg="$RESUME_CMD" >"$T/run.out" 2>"$T/run.err" &
+RUN_PID=$!
+RUNNING=''
+for _ in $(seq 1 100); do
+  RUNNING=$(python3 - "$STATE/executions" <<'PY'
+import glob,json,sys
+for path in glob.glob(sys.argv[1]+'/*.json'):
+    with open(path) as f:
+        if json.load(f).get('status') == 'running':
+            print(path)
+            break
+PY
+)
+  [[ -n "$RUNNING" ]] && break
+  sleep 0.1
+done
+if [[ -z "$RUNNING" ]]; then
+  cat "$T/run.err" >&2
+  echo 'failed to observe durable running state' >&2
+  exit 1
+fi
+EXEC3=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["execution_id"])' "$RUNNING")
+kill -KILL "$RUN_PID" 2>/dev/null || true
+wait "$RUN_PID" 2>/dev/null || true
+RUN_PID=''
+sleep 1
+RESUMED=$("$BIN" resume --repo "$REPO" --state-dir "$STATE" \
+  --execution "$EXEC3" --assume-stopped)
+FINAL_STATUS=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])' <<<"$RESUMED")
+[[ "$FINAL_STATUS" == 'awaiting_verification' ]]
+test -f "$STATE/worktrees/$EXEC3/resumed.txt"
+
+echo 'PASS: dependency gating, run-ready selection, verify/approve/close, tamper rejection, interruption and resume'

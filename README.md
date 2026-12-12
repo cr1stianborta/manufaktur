@@ -14,7 +14,7 @@ The agent interface is a child process. A fake agent is used for deterministic t
 
 - Rust toolchain (edition 2024).
 - Beads CLI **v1.4.0** (`bd`). The adapter is pinned and tested against this release; verify changes before upgrading it.
-- Git and `sha256sum`.
+- Git, `sha256sum`, Bash, and Python 3.
 - Linux `unshare` with unprivileged user, mount, PID, and network namespaces enabled.
 
 Beads v1.4.0 uses embedded Dolt storage by default. Install Beads from its official release and verify the release checksum; then initialize state in a persistent control directory:
@@ -26,6 +26,24 @@ cargo run -- ready --repo . --state-dir "$HOME/.local/state/manufaktur"
 ```
 
 The runtime stores Beads data under `<state-dir>/.beads`, execution records and an append-only transition journal under `<state-dir>/`, and task worktrees under `<state-dir>/worktrees/`. Keep this directory persistent across agent restarts and outside disposable workspaces.
+
+## Testing
+
+Run formatting, compilation, and unit tests with:
+
+```sh
+cargo fmt -- --check
+cargo check
+cargo test
+```
+
+Run the Beads lifecycle integration test on Linux with Beads v1.4.0, Git, and user namespaces enabled:
+
+```sh
+scripts/test-e2e.sh
+```
+
+The script creates a temporary Git repository and Beads database. It uses a fake shell agent and checks dependency gating, verification, approval, explicit closure, tamper rejection, and resume after interruption. Temporary test state is removed on success and retained on failure.
 
 ## Intended operator flow
 
@@ -61,3 +79,5 @@ The initial Linux target uses `unshare` user, mount, PID, and network namespaces
 ## Current non-goals
 
 No custom issue tracker or workflow DSL, distributed scheduler/consensus, multi-agent swarm, custom agent/model, IDE integration, automatic merge, hosted control plane, or claim that Beads completion proves correctness. Stronger isolation (gVisor/microVM), broader capability mediation, and formal Lean modelling follow only after the local execution/recovery/assurance loop works.
+- Git and `sha256sum`.
+- Bash and Python 3 for the end-to-end test script.
