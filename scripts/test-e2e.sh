@@ -33,6 +33,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+create_task_id() {
+  "$BIN" create --repo "$REPO" --state-dir "$STATE" \
+    --title "$1" --description "$2" | awk '{print $NF}'
+}
+
+record_status() {
+  "$BIN" status --repo "$REPO" --state-dir "$STATE" --execution "$1" \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])'
+}
+
 mkdir -p "$REPO"
 git -C "$REPO" init -q
 git -C "$REPO" config user.email test@example.invalid
@@ -91,6 +101,50 @@ STATUS=$("$BIN" status --repo "$REPO" --state-dir "$STATE" --execution "$EXEC2" 
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])')
 [[ "$STATUS" == 'awaiting_verification' ]]
 
+BAD_BD="$T/bad-bd"
+cat > "$BAD_BD" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  echo 'bd version 9.9.9 (test stub)'
+  exit 0
+fi
+echo 'unexpected Beads command' >&2
+exit 2
+SH
+chmod +x "$BAD_BD"
+if "$BIN" init --repo "$REPO" --state-dir "$T/bad-state" --bd "$BAD_BD" \
+  >"$T/bad-bd.out" 2>&1; then
+  echo 'unsupported Beads version was incorrectly accepted' >&2
+  exit 1
+fi
+grep -Fq 'unsupported Beads CLI version' "$T/bad-bd.out"
+
+INVALID_ITEM=$(create_task_id invalid-agent 'agent executable must fail')
+INVALID_RUN=$("$BIN" run --repo "$REPO" --state-dir "$STATE" \
+  --work-item "$INVALID_ITEM" --agent-command "$T/no-such-agent")
+INVALID_EXEC=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["execution_id"])' <<<"$INVALID_RUN")
+[[ "$(record_status "$INVALID_EXEC")" == 'failed' ]]
+
+VERIFY_ITEM=$(create_task_id failed-verification 'verifier must fail closed')
+VERIFY_RUN=$("$BIN" run --repo "$REPO" --state-dir "$STATE" \
+  --work-item "$VERIFY_ITEM" --agent-command /bin/sh --agent-arg=-c \
+  --agent-arg='printf candidate > candidate.txt')
+VERIFY_EXEC=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["execution_id"])' <<<"$VERIFY_RUN")
+VERIFY_RESULT=$("$BIN" verify --repo "$REPO" --state-dir "$STATE" \
+  --execution "$VERIFY_EXEC" --command /bin/false)
+[[ "$(python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])' <<<"$VERIFY_RESULT")" == 'failed' ]]
+if "$BIN" approve --repo "$REPO" --state-dir "$STATE" --execution "$VERIFY_EXEC" \
+  >"$T/failed-approval.out" 2>&1; then
+  echo 'failed verification was incorrectly approvable' >&2
+  exit 1
+fi
+
+TIMEOUT_ITEM=$(create_task_id timeout 'agent must be stopped at timeout')
+TIMEOUT_RUN=$("$BIN" --timeout-seconds 1 run --repo "$REPO" --state-dir "$STATE" \
+  --work-item "$TIMEOUT_ITEM" --agent-command /bin/sleep --agent-arg 5)
+TIMEOUT_EXEC=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["execution_id"])' <<<"$TIMEOUT_RUN")
+[[ "$(record_status "$TIMEOUT_EXEC")" == 'failed' ]]
+
 RESUME_ITEM=$("$BIN" create --repo "$REPO" --state-dir "$STATE" \
   --title resume-check --description 'exercise interruption' | awk '{print $NF}')
 RESUME_CMD='if [ -f .resume_started ]; then printf resumed > resumed.txt; else touch .resume_started; sleep 30; fi'
@@ -128,4 +182,4 @@ FINAL_STATUS=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]
 [[ "$FINAL_STATUS" == 'awaiting_verification' ]]
 test -f "$STATE/worktrees/$EXEC3/resumed.txt"
 
-echo 'PASS: dependency gating, run-ready selection, verify/approve/close, tamper rejection, interruption and resume'
+echo 'PASS: dependency gating, verify/approve/close, tamper rejection, invalid Beads/agent, failed verification, timeout, interruption and resume'

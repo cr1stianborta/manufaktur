@@ -28,7 +28,7 @@ Do not build multiple deployment modes, multiple identity providers, or general-
 
 **Deliver:** repeatable automated tests for init, dependency gating, claim, run, verify, approval, close, tamper invalidation, and interrupted-run recovery. Add tests for Beads CLI/version incompatibility, invalid agent commands, timeout, failed verification, and persistence across process restart. Make execution transitions and failure reasons easy to inspect. Add safe handling for stale work claims and cleanup of abandoned worktrees.
 
-**Progress:** `scripts/test-e2e.sh` now covers dependency gating, run-ready selection, verification, approval, explicit closure, tamper rejection, and interruption/resume locally. CI integration and the remaining failure-path cases are still open.
+**Progress:** `scripts/test-e2e.sh` covers dependency gating, run-ready selection, verification, approval, explicit closure, tamper rejection, interruption/resume, unsupported Beads versions, invalid agent commands, failed verification, and timeouts. CI integration and further failure-path cases remain open.
 
 **Exit gate:** CI runs formatting, build, unit tests, and an isolated Beads end-to-end suite. A failed or interrupted operation leaves a recoverable record and never silently marks work complete. Approval and closure continue to be rejected if the artifact digest changes.
 

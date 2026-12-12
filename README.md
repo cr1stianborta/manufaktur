@@ -43,7 +43,7 @@ Run the Beads lifecycle integration test on Linux with Beads v1.4.0, Git, and us
 scripts/test-e2e.sh
 ```
 
-The script creates a temporary Git repository and Beads database. It uses a fake shell agent and checks dependency gating, verification, approval, explicit closure, tamper rejection, and resume after interruption. Temporary test state is removed on success and retained on failure.
+The script creates a temporary Git repository and Beads database. It checks dependency gating, verification, approval, explicit closure, tamper rejection, interruption/resume, unsupported Beads versions, invalid agent commands, failed verification, and timeouts. It uses a fake shell agent. Temporary test state is removed on success and retained on failure.
 
 ## Intended operator flow
 
