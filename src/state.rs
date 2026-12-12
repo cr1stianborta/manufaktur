@@ -1,0 +1,314 @@
+use crate::beads::WorkItem;
+use serde::{Deserialize, Serialize};
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionStatus {
+    Created,
+    Prepared,
+    Running,
+    Interrupted,
+    AwaitingVerification,
+    Verified,
+    AwaitingApproval,
+    Approved,
+    Rejected,
+    Failed,
+    Cancelled,
+}
+
+impl std::fmt::Display for ExecutionStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}",
+            serde_json::to_value(self).unwrap().as_str().unwrap()
+        )
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalEvent {
+    pub timestamp_ms: u128,
+    pub execution_id: String,
+    pub status: ExecutionStatus,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerificationEvidence {
+    pub artifact_digest: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub exit_code: Option<i32>,
+    pub stdout_path: PathBuf,
+    pub stderr_path: PathBuf,
+    pub timestamp_ms: u128,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApprovalDecision {
+    pub artifact_digest: String,
+    pub reviewer: String,
+    pub scope: String,
+    pub timestamp_ms: u128,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExecutionRecord {
+    pub execution_id: String,
+    pub work_item: WorkItem,
+    pub repo: PathBuf,
+    pub worktree: PathBuf,
+    pub status: ExecutionStatus,
+    pub authority_grant: Vec<String>,
+    pub agent_program: String,
+    pub agent_args: Vec<String>,
+    pub agent_pid: Option<u32>,
+    pub artifact_digest: Option<String>,
+    pub artifact_path: Option<PathBuf>,
+    pub verification: Option<VerificationEvidence>,
+    pub approval: Option<ApprovalDecision>,
+    pub created_at_ms: u128,
+    pub updated_at_ms: u128,
+}
+
+pub struct ExecutionStore {
+    root: PathBuf,
+}
+
+impl ExecutionStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn ensure_layout(&self) -> Result<(), String> {
+        fs::create_dir_all(self.root.join("executions"))
+            .and_then(|_| fs::create_dir_all(self.root.join("artifacts")))
+            .and_then(|_| fs::create_dir_all(self.root.join("evidence")))
+            .map_err(|e| format!("cannot create runtime state directory: {e}"))
+    }
+
+    pub fn new_id() -> String {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        format!("exec-{nanos:x}-{:x}", std::process::id())
+    }
+
+    pub fn create(&self, record: &ExecutionRecord) -> Result<(), String> {
+        self.ensure_layout()?;
+        if record.status != ExecutionStatus::Created {
+            return Err("new executions must start in Created".to_owned());
+        }
+        self.write_record(record)?;
+        self.append_event(record, "execution created")
+    }
+
+    pub fn load(&self, id: &str) -> Result<ExecutionRecord, String> {
+        validate_id(id)?;
+        let path = self.record_path(id);
+        let bytes = fs::read(&path)
+            .map_err(|e| format!("cannot read execution {}: {e}", path.display()))?;
+        serde_json::from_slice(&bytes).map_err(|e| format!("invalid execution record: {e}"))
+    }
+
+    pub fn save(&self, record: &ExecutionRecord, detail: &str) -> Result<(), String> {
+        self.ensure_layout()?;
+        self.write_record(record)?;
+        self.append_event(record, detail)
+    }
+
+    pub fn transition(
+        &self,
+        record: &mut ExecutionRecord,
+        next: ExecutionStatus,
+        detail: &str,
+    ) -> Result<(), String> {
+        if !is_legal_transition(record.status, next) {
+            return Err(format!(
+                "illegal execution transition: {} -> {}",
+                record.status, next
+            ));
+        }
+        record.status = next;
+        record.updated_at_ms = now_ms();
+        self.save(record, detail)
+    }
+
+    fn write_record(&self, record: &ExecutionRecord) -> Result<(), String> {
+        let path = self.record_path(&record.execution_id);
+        let tmp = path.with_extension("json.tmp");
+        let bytes = serde_json::to_vec_pretty(record)
+            .map_err(|e| format!("cannot serialize execution record: {e}"))?;
+        let mut file =
+            File::create(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+        file.write_all(&bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| format!("cannot persist execution record: {e}"))?;
+        fs::rename(&tmp, &path).map_err(|e| format!("cannot replace execution record: {e}"))?;
+        if let Ok(dir) = File::open(path.parent().unwrap_or(&self.root)) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    }
+
+    fn append_event(&self, record: &ExecutionRecord, detail: &str) -> Result<(), String> {
+        let path = self.root.join("journal.jsonl");
+        let event = JournalEvent {
+            timestamp_ms: now_ms(),
+            execution_id: record.execution_id.clone(),
+            status: record.status,
+            detail: detail.to_owned(),
+        };
+        let mut file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("cannot open runtime journal: {e}"))?;
+        serde_json::to_writer(&mut file, &event)
+            .map_err(|e| format!("cannot encode runtime journal event: {e}"))?;
+        file.write_all(b"\n")
+            .and_then(|_| file.sync_all())
+            .map_err(|e| format!("cannot persist runtime journal event: {e}"))
+    }
+
+    fn record_path(&self, id: &str) -> PathBuf {
+        self.root.join("executions").join(format!("{id}.json"))
+    }
+}
+
+pub fn now_ms() -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+}
+
+fn validate_id(id: &str) -> Result<(), String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("invalid execution ID".to_owned());
+    }
+    Ok(())
+}
+
+fn is_legal_transition(from: ExecutionStatus, to: ExecutionStatus) -> bool {
+    use ExecutionStatus::*;
+    matches!(
+        (from, to),
+        (Created, Prepared | Failed | Cancelled)
+            | (Prepared, Running | Failed | Cancelled)
+            | (
+                Running,
+                AwaitingVerification | Interrupted | Failed | Cancelled
+            )
+            | (Interrupted, Running | Failed | Cancelled)
+            | (
+                AwaitingVerification,
+                Verified | Interrupted | Failed | Cancelled
+            )
+            | (
+                Verified,
+                Approved | Rejected | AwaitingVerification | Cancelled
+            )
+            | (
+                AwaitingApproval,
+                Approved | Rejected | AwaitingVerification | Cancelled
+            )
+            | (Approved, AwaitingVerification | Rejected)
+            | (Rejected, AwaitingVerification | Cancelled)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::beads::WorkItem;
+
+    fn test_root() -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "manufaktur-state-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn record() -> ExecutionRecord {
+        let now = now_ms();
+        ExecutionRecord {
+            execution_id: "exec-test-1".to_owned(),
+            work_item: WorkItem {
+                id: "bd-1".to_owned(),
+                title: "task".to_owned(),
+                description: "desc".to_owned(),
+                status: "open".to_owned(),
+                priority: Some(1),
+                item_type: "task".to_owned(),
+            },
+            repo: PathBuf::from("/repo"),
+            worktree: PathBuf::from("/worktree"),
+            status: ExecutionStatus::Created,
+            authority_grant: vec!["write:worktree".to_owned(), "network:none".to_owned()],
+            agent_program: "/bin/true".to_owned(),
+            agent_args: vec![],
+            agent_pid: None,
+            artifact_digest: None,
+            artifact_path: None,
+            verification: None,
+            approval: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        }
+    }
+
+    #[test]
+    fn persists_records_and_journal_transitions() {
+        let root = test_root();
+        let store = ExecutionStore::new(&root);
+        let mut record = record();
+        store.create(&record).unwrap();
+        store
+            .transition(&mut record, ExecutionStatus::Prepared, "checkout prepared")
+            .unwrap();
+        assert_eq!(
+            store.load("exec-test-1").unwrap().status,
+            ExecutionStatus::Prepared
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("journal.jsonl"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rejects_illegal_transition() {
+        let root = test_root();
+        let store = ExecutionStore::new(&root);
+        let mut record = record();
+        store.create(&record).unwrap();
+        assert!(
+            store
+                .transition(&mut record, ExecutionStatus::Approved, "bad")
+                .is_err()
+        );
+        let _ = fs::remove_dir_all(root);
+    }
+}
