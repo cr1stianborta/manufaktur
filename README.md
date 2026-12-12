@@ -74,7 +74,11 @@ The CLI supports initialization, ready-item inspection and selection, task creat
 
 ## Prototype sandbox boundary
 
-The initial Linux target uses `unshare` user, mount, PID, and network namespaces, an isolated task checkout, a temporary sandbox home/root, and a cleared environment (no inherited host credentials). The network namespace is disabled by default. This is prototype-grade isolation, **not** a hardened boundary against kernel exploits or all host-filesystem attacks. The current approach also means an agent executable and any required runtime files must be available outside the hidden host home directory; passing credentials or permitting model-provider network access requires explicit, separately designed grants.
+The initial Linux target uses `unshare` user, mount, PID, and network namespaces, an isolated task checkout, a temporary sandbox home/root, and a cleared environment (no inherited host credentials). The network namespace is disabled by default. The sandboxed process can write only its checkout and private temporary filesystems; the rest of the host, including the main repository and runtime state, is mounted read-only, `/dev` holds only basic character devices, and a nested user namespace prevents the process from undoing those mounts. It therefore cannot commit inside its checkout.
+
+The artifact is the difference between the commit the run started from and the files in the checkout, computed without reading the checkout's Git metadata. Verification runs in a fresh checkout of that commit with the patch applied, so ignored and other uncaptured files are not available to the verifier. Candidates containing new or changed nested Git repositories are refused.
+
+This is prototype-grade isolation, **not** a hardened boundary against kernel exploits. The sandbox can still **read** host files outside `/home`, `/root`, `/run`, and `/tmp`, including other executions' state if the state directory is elsewhere. The current approach also means an agent executable and any required runtime files must be available outside the hidden host home directory; passing credentials or permitting model-provider network access requires explicit, separately designed grants.
 
 ## Current non-goals
 

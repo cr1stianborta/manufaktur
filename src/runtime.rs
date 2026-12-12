@@ -126,6 +126,7 @@ impl Runtime {
             work_item: item,
             repo: self.repo.clone(),
             worktree: worktree.clone(),
+            base_commit: Some(git_line(&self.repo, &["rev-parse", "HEAD"])?),
             status: ExecutionStatus::Created,
             authority_grant: vec![
                 "read:task-description".to_owned(),
@@ -146,7 +147,8 @@ impl Runtime {
         self.store.create(&record)?;
         fs::create_dir_all(worktree.parent().unwrap())
             .map_err(|e| format!("cannot create worktree parent: {e}"))?;
-        if let Err(error) = git_worktree_add(&self.repo, &worktree) {
+        let base = base_commit(&record)?;
+        if let Err(error) = git_worktree_add(&self.repo, &worktree, &base) {
             self.store.transition(
                 &mut record,
                 ExecutionStatus::Failed,
@@ -199,15 +201,19 @@ impl Runtime {
             &stdout,
             &stderr,
         )?;
-        if outcome.success() {
-            self.capture_artifact(record)?;
+        if let Err(error) = self.capture_artifact(record) {
+            self.store.transition(
+                record,
+                ExecutionStatus::Failed,
+                &format!("cannot capture artifact: {error}; logs: {}", logs.display()),
+            )?;
+        } else if outcome.success() {
             self.store.transition(
                 record,
                 ExecutionStatus::AwaitingVerification,
                 &format!("agent exited successfully; logs: {}", logs.display()),
             )?;
         } else {
-            self.capture_artifact(record)?;
             self.store.transition(
                 record,
                 ExecutionStatus::Failed,
@@ -282,21 +288,29 @@ impl Runtime {
         let stdout = evidence_dir.join("verify.stdout.log");
         let stderr = evidence_dir.join("verify.stderr.log");
         let before = current_digest;
-        let outcome = self.sandbox.execute(
-            &record.worktree,
-            command,
-            args,
-            &record.work_item.id,
-            &record.execution_id,
-            "Independent verification of the exact approved candidate artifact.",
-            &stdout,
-            &stderr,
-        )?;
-        let after = self.capture_artifact(&mut record)?;
+        // The verifier sees the base commit plus the patch and nothing else, so
+        // what passes here is exactly what can later be applied.
+        let checkout = self.store.root().join("verify").join(&record.execution_id);
+        let checked = self
+            .prepare_checkout(&record, &checkout, &before)
+            .and_then(|_| {
+                let outcome = self.sandbox.execute(
+                    &checkout,
+                    command,
+                    args,
+                    &record.work_item.id,
+                    &record.execution_id,
+                    "Independent verification of the exact approved candidate artifact.",
+                    &stdout,
+                    &stderr,
+                )?;
+                Ok((outcome, self.checkout_digest(&record, &checkout)?))
+            });
+        remove_checkout(&self.repo, &checkout);
+        let (outcome, after) = checked?;
         if after != before {
             record.verification = None;
             record.approval = None;
-            record.artifact_digest = Some(after);
             self.store.save(
                 &record,
                 "verification modified the artifact; evidence discarded",
@@ -411,58 +425,163 @@ impl Runtime {
     }
 
     fn capture_artifact(&self, record: &mut ExecutionRecord) -> Result<String, String> {
-        let add = Command::new("git")
-            .arg("-C")
-            .arg(&record.worktree)
-            .args(["add", "--intent-to-add", "--all"])
-            .output()
-            .map_err(|e| format!("cannot invoke git add: {e}"))?;
-        if !add.status.success() {
-            return Err(format!(
-                "git add failed: {}",
-                String::from_utf8_lossy(&add.stderr)
-            ));
-        }
-        let diff = Command::new("git")
-            .arg("-C")
-            .arg(&record.worktree)
-            .args(["diff", "--binary", "HEAD"])
-            .output()
-            .map_err(|e| format!("cannot capture patch: {e}"))?;
-        if !diff.status.success() {
-            return Err(format!(
-                "git diff failed: {}",
-                String::from_utf8_lossy(&diff.stderr)
-            ));
-        }
         let artifact_path = self
             .store
             .root()
             .join("artifacts")
             .join(format!("{}.patch", record.execution_id));
-        let mut file = File::create(&artifact_path)
-            .map_err(|e| format!("cannot create patch artifact: {e}"))?;
-        file.write_all(&diff.stdout)
-            .and_then(|_| file.sync_all())
-            .map_err(|e| format!("cannot persist patch artifact: {e}"))?;
-        let hash = Command::new("sha256sum")
-            .arg(&artifact_path)
-            .output()
-            .map_err(|e| format!("cannot run sha256sum: {e}"))?;
-        if !hash.status.success() {
-            return Err(format!(
-                "sha256sum failed: {}",
-                String::from_utf8_lossy(&hash.stderr)
-            ));
-        }
-        let digest = String::from_utf8_lossy(&hash.stdout)
-            .split_whitespace()
-            .next()
-            .ok_or_else(|| "sha256sum returned no digest".to_owned())?
-            .to_owned();
+        let digest = self.write_patch(record, &record.worktree, &artifact_path)?;
         record.artifact_path = Some(artifact_path);
         record.artifact_digest = Some(digest.clone());
         Ok(digest)
+    }
+
+    /// Writes the difference between the base commit and the files in `tree`.
+    ///
+    /// `tree` is untrusted, so its `.git`, index and HEAD are never read: Git
+    /// runs against the main repository's metadata and a private index.
+    fn write_patch(
+        &self,
+        record: &ExecutionRecord,
+        tree: &Path,
+        out: &Path,
+    ) -> Result<String, String> {
+        let base = base_commit(record)?;
+        let git_dir = git_line(&record.repo, &["rev-parse", "--absolute-git-dir"])?;
+        let index = out.with_extension("index");
+        let _ = fs::remove_file(&index);
+        let git = |args: &[&str]| {
+            run_git(
+                Command::new("git")
+                    .arg(format!("--git-dir={git_dir}"))
+                    .arg(format!("--work-tree={}", tree.display()))
+                    .args(["-c", "core.hooksPath=/dev/null"])
+                    .args(["-c", "core.fsmonitor=false"])
+                    .args(args)
+                    .env("GIT_INDEX_FILE", &index)
+                    .current_dir(tree),
+            )
+        };
+        git(&["read-tree", &base])?;
+        git(&["add", "--all"])?;
+        let raw = git(&["diff", "--cached", "--raw", &base])?;
+        if String::from_utf8_lossy(&raw)
+            .lines()
+            .any(|line| line.split_whitespace().nth(1) == Some("160000"))
+        {
+            return Err(
+                "candidate adds or changes a nested Git repository, whose files a patch cannot carry"
+                    .to_owned(),
+            );
+        }
+        let patch = git(&[
+            "diff",
+            "--cached",
+            "--binary",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            &base,
+        ])?;
+        let _ = fs::remove_file(&index);
+        let mut file =
+            File::create(out).map_err(|e| format!("cannot create patch artifact: {e}"))?;
+        file.write_all(&patch)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| format!("cannot persist patch artifact: {e}"))?;
+        sha256(out)
+    }
+
+    fn checkout_digest(&self, record: &ExecutionRecord, checkout: &Path) -> Result<String, String> {
+        self.write_patch(record, checkout, &checkout.with_extension("patch"))
+    }
+
+    /// Builds `checkout` from the base commit and the saved patch, and confirms
+    /// that it reproduces the expected digest.
+    fn prepare_checkout(
+        &self,
+        record: &ExecutionRecord,
+        checkout: &Path,
+        digest: &str,
+    ) -> Result<(), String> {
+        remove_checkout(&record.repo, checkout);
+        fs::create_dir_all(checkout.parent().unwrap()).map_err(|e| e.to_string())?;
+        git_worktree_add(&record.repo, checkout, &base_commit(record)?)?;
+        let patch = record
+            .artifact_path
+            .as_ref()
+            .ok_or_else(|| "execution has no patch artifact".to_owned())?;
+        if fs::metadata(patch).map_err(|e| e.to_string())?.len() > 0 {
+            run_git(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(checkout)
+                    .args(["apply", "--whitespace=nowarn"])
+                    .arg(patch),
+            )?;
+        }
+        if self.checkout_digest(record, checkout)? != digest {
+            return Err("saved patch does not reproduce the candidate artifact".to_owned());
+        }
+        Ok(())
+    }
+}
+
+fn base_commit(record: &ExecutionRecord) -> Result<String, String> {
+    record.base_commit.clone().ok_or_else(|| {
+        "execution record has no base commit (written by an older version); start a new run"
+            .to_owned()
+    })
+}
+
+fn run_git(command: &mut Command) -> Result<Vec<u8>, String> {
+    let output = command
+        .output()
+        .map_err(|e| format!("cannot invoke git: {e}"))?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(format!(
+            "git failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
+}
+
+fn git_line(repo: &Path, args: &[&str]) -> Result<String, String> {
+    let out = run_git(Command::new("git").arg("-C").arg(repo).args(args))?;
+    Ok(String::from_utf8_lossy(&out).trim().to_owned())
+}
+
+fn sha256(path: &Path) -> Result<String, String> {
+    let hash = Command::new("sha256sum")
+        .arg(path)
+        .output()
+        .map_err(|e| format!("cannot run sha256sum: {e}"))?;
+    if !hash.status.success() {
+        return Err(format!(
+            "sha256sum failed: {}",
+            String::from_utf8_lossy(&hash.stderr)
+        ));
+    }
+    String::from_utf8_lossy(&hash.stdout)
+        .split_whitespace()
+        .next()
+        .map(str::to_owned)
+        .ok_or_else(|| "sha256sum returned no digest".to_owned())
+}
+
+fn remove_checkout(repo: &Path, checkout: &Path) {
+    let removed = run_git(
+        Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["worktree", "remove", "--force"])
+            .arg(checkout),
+    );
+    if removed.is_err() {
+        let _ = fs::remove_dir_all(checkout);
     }
 }
 
@@ -479,21 +598,16 @@ fn task_prompt(item: &WorkItem) -> String {
     )
 }
 
-fn git_worktree_add(repo: &Path, worktree: &Path) -> Result<(), String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["worktree", "add", "--detach"])
-        .arg(worktree)
-        .arg("HEAD")
-        .output()
-        .map_err(|e| format!("cannot invoke git worktree: {e}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "git worktree add failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
+fn git_worktree_add(repo: &Path, worktree: &Path, commit: &str) -> Result<(), String> {
+    run_git(
+        Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            // --force: reuse a path whose earlier checkout was deleted.
+            .args(["worktree", "add", "--force", "--detach"])
+            .arg(worktree)
+            .arg(commit),
+    )
+    .map(|_| ())
+    .map_err(|e| format!("git worktree add failed: {e}"))
 }

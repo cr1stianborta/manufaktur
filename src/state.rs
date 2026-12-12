@@ -64,6 +64,9 @@ pub struct ExecutionRecord {
     pub work_item: WorkItem,
     pub repo: PathBuf,
     pub worktree: PathBuf,
+    /// Commit the run started from. The artifact is always diffed against it.
+    #[serde(default)]
+    pub base_commit: Option<String>,
     pub status: ExecutionStatus,
     pub authority_grant: Vec<String>,
     pub agent_program: String,
@@ -261,6 +264,7 @@ mod tests {
             },
             repo: PathBuf::from("/repo"),
             worktree: PathBuf::from("/worktree"),
+            base_commit: None,
             status: ExecutionStatus::Created,
             authority_grant: vec!["write:worktree".to_owned(), "network:none".to_owned()],
             agent_program: "/bin/true".to_owned(),

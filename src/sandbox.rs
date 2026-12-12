@@ -17,11 +17,45 @@ mount -t tmpfs tmpfs /home
 mount -t tmpfs tmpfs /root
 mount -t tmpfs tmpfs /run
 mkdir -p /home/agent
+
+# A private /dev: the host's block devices must not be reachable.
+mkdir /tmp/dev
+# Mode 755: in a sticky directory, `> /dev/null` fails for a non-root operator.
+mount -t tmpfs -o mode=755 tmpfs /tmp/dev
+for node in null zero full random urandom tty; do
+  : > "/tmp/dev/$node"
+  mount --bind "/dev/$node" "/tmp/dev/$node"
+done
+mkdir /tmp/dev/shm
+ln -s /proc/self/fd /tmp/dev/fd
+ln -s /proc/self/fd/0 /tmp/dev/stdin
+ln -s /proc/self/fd/1 /tmp/dev/stdout
+ln -s /proc/self/fd/2 /tmp/dev/stderr
+mount --rbind /tmp/dev /dev
+umount -R /tmp/dev
+
+# Everything else is read-only, apart from the private tmpfs mounts and the
+# workspace.
+for path in /proc/sys /proc/sysrq-trigger; do
+  [ ! -e "$path" ] || mount --bind "$path" "$path"
+done
+for escaped in $(awk '{print $5}' /proc/self/mountinfo); do
+  point=$(printf "$(printf '%s' "$escaped" | sed 's/%/%%/g')")
+  case "$point" in
+    /dev/*|/proc|/tmp|/tmp/*|/home|/home/*|/root|/root/*|/run|/run/*) continue ;;
+  esac
+  mount -o remount,bind,ro "$point"
+done
+mount -t tmpfs tmpfs /dev/shm
+
 cd /tmp/manufaktur/workspace
 export HOME=/home/agent
 export TMPDIR=/tmp
 export PATH=/usr/local/bin:/usr/bin:/bin
-exec timeout --signal=TERM --kill-after=5s "${time_limit}s" "$program" "$@"
+# Whoever built these mounts can also undo them. A nested user namespace locks
+# them, so the program cannot make anything writable or uncover hidden paths.
+exec unshare --user --map-root-user --mount --net -- \
+  timeout --signal=TERM --kill-after=5s "${time_limit}s" "$program" "$@"
 "#;
 
 pub struct SandboxOutcome {
@@ -74,7 +108,6 @@ impl SandboxRunner {
                 "--mount",
                 "--pid",
                 "--fork",
-                "--net",
                 "--mount-proc",
                 "--kill-child=SIGKILL",
                 "--",

@@ -14,7 +14,7 @@ if [[ ! -x "$BIN" ]]; then
   (cd "$ROOT" && cargo build --quiet)
 fi
 
-T=$(mktemp -d "${TMPDIR:-/tmp}/manufaktur-e2e.XXXXXX")
+T=$(mktemp -d "${E2E_ROOT:-/var/tmp}/manufaktur-e2e.XXXXXX")
 REPO="$T/repo"
 STATE="$T/state"
 RUN_PID=''
@@ -182,4 +182,62 @@ FINAL_STATUS=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["status"]
 [[ "$FINAL_STATUS" == 'awaiting_verification' ]]
 test -f "$STATE/worktrees/$EXEC3/resumed.txt"
 
-echo 'PASS: dependency gating, verify/approve/close, tamper rejection, invalid Beads/agent, failed verification, timeout, interruption and resume'
+# Isolation regressions. Canaries live next to the test state, which must be
+# outside /tmp, /home, /root and /run: the sandbox hides those, so a test there
+# would pass without proving anything.
+ISOLATION_FAILED=0
+fail() { echo "isolation: $*" >&2; ISOLATION_FAILED=1; }
+field() { python3 -c 'import json,sys; print(json.load(sys.stdin)[sys.argv[1]])' "$1"; }
+agent_run() { # title, shell script -> execution record
+  local item
+  item=$(create_task_id "$1" "$1")
+  "$BIN" run --repo "$REPO" --state-dir "$STATE" --work-item "$item" \
+    --agent-command /bin/sh --agent-arg=-c --agent-arg="$2"
+}
+verify_sh() { # execution, shell script -> resulting status
+  "$BIN" verify --repo "$REPO" --state-dir "$STATE" --execution "$1" \
+    --command /bin/sh --arg=-c --arg="$2" | field status
+}
+case "$T" in /tmp/*|/home/*|/root/*|/run/*) echo 'set E2E_ROOT outside hidden directories' >&2; exit 1 ;; esac
+
+REFS=$(git -C "$REPO" for-each-ref)
+OUT=$(agent_run own-commit 'echo x > committed.txt; git add -A; git -c user.name=a -c user.email=a@b commit -qm x; git update-ref refs/heads/agent-was-here HEAD; true')
+EXEC=$(field execution_id <<<"$OUT")
+grep -Fq committed.txt "$STATE/artifacts/$EXEC.patch" || fail 'a commit by the agent hid its change from the patch'
+[[ "$(git -C "$REPO" for-each-ref)" == "$REFS" ]] || fail 'the agent changed refs in the main repository'
+git -C "$REPO" update-ref -d refs/heads/agent-was-here
+
+OUT=$(agent_run own-git-dir 'rm -rf .git; git init -q; echo x > rebased.txt; git add -A; git -c user.name=a -c user.email=a@b commit -qm x')
+EXEC=$(field execution_id <<<"$OUT")
+grep -Fq rebased.txt "$STATE/artifacts/$EXEC.patch" || fail 'a replaced .git hid the change from the patch'
+
+agent_run host-exec "rm -rf .git; git init -q; git config core.fsmonitor 'touch $T/host-exec; false'" >/dev/null
+[[ ! -e "$T/host-exec" ]] || fail 'agent-written git config ran a command on the host'
+
+OUT=$(agent_run nested-repo 'mkdir sub; cd sub; git init -q; echo x > f; git add f; git -c user.name=a -c user.email=a@b commit -qm x')
+[[ "$(field status <<<"$OUT")" == failed ]] || fail 'a nested repository, whose files the patch omits, was accepted'
+
+OUT=$(agent_run ignored-file 'echo helper > .gitignore; echo x > helper')
+[[ "$(verify_sh "$(field execution_id <<<"$OUT")" 'test -f helper')" == failed ]] \
+  || fail 'verification used a file that is not in the patch'
+
+echo untouched > "$T/canary"
+OUT=$(agent_run host-write "
+  echo ran > ran.txt
+  echo pwned > '$T/canary'
+  mount -o remount,bind,rw / ; echo pwned > '$T/canary'
+  umount /home /root /run /dev /proc/sys
+  unshare --user --map-root-user --mount sh -c \"mount -o remount,bind,rw /; echo pwned > '$T/canary'\"
+  echo pwned > '$STATE/forged'
+  true")
+grep -Fq ran.txt "$STATE/artifacts/$(field execution_id <<<"$OUT").patch" || fail 'the write probe did not run'
+[[ "$(cat "$T/canary")" == untouched && ! -e "$STATE/forged" ]] || fail 'the agent wrote outside its worktree'
+
+OUT=$(agent_run devices 'for d in /dev/*; do if [ -b "$d" ]; then echo "block device $d"; fi; done; echo ok > /dev/null')
+EXEC=$(field execution_id <<<"$OUT")
+[[ "$(field status <<<"$OUT")" == awaiting_verification && ! -s "$STATE/evidence/$EXEC/agent.stdout.log" ]] \
+  || fail 'block devices are visible to the agent, or /dev/null is unusable'
+
+[[ $ISOLATION_FAILED -eq 0 ]] || exit 1
+
+echo 'PASS: dependency gating, verify/approve/close, tamper rejection, invalid Beads/agent, failed verification, timeout, interruption and resume, patch capture and write isolation'
