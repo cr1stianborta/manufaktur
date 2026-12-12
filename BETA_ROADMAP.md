@@ -54,6 +54,8 @@ Treat the current Linux namespace runner as a prototype boundary, not as suffici
 
 Keep Beads closure explicit and downstream of approval. Record the shared principal that requested closure and the result. Do not add automatic merge or deployment to the beta.
 
+An eight-task real-model acceptance-test design is drafted in `docs/acceptance/real-model-multi-task-test.md`. It exercises cumulative local web-app work through Beads, the narrow model broker, per-task verification and approval, and retained redacted run logs. The run itself remains gated on target VM specifications and the corresponding model/broker/agent choices; no provider or app stack is assumed by the design.
+
 **Exit gate:** one team operator can execute and another can review through the shared account. The system refuses approval or closure when evidence is missing, stale, or for a different artifact. The audit trail reconstructs the decision and its artifact, but attributes it only to `dev@root`.
 
 ### 5. Operate a small-team beta
