@@ -1,128 +1,95 @@
 # Beta roadmap
 
-## Beta target
+_Assessed at `0ec1b15`, 2026-12-13._
 
-Deliver an invite-only beta for one small engineering team to coordinate repository-change work through Beads and run configurable agents under Manufaktur's control. The initial deployment target is a team-managed Linux VM, with Rocky Linux as the intended OS family. The first slice uses GitHub and a shared application account labelled `dev@root`.
+## Target
 
-The beta keeps the current product boundary: Beads remains the work graph; Manufaktur owns execution lifecycle, constrained agent authority, durable recovery, artifact identity, verification, and human approval. Work is not merged or deployed automatically. The beta is for learning with a small team, not a general hosted service or a hardened security product.
+An invite-only beta for one small, trusted engineering team: Beads tasks, configurable agents under Manufaktur's control, on a team-managed Linux VM of the Rocky family, with GitHub as the repository provider. Nothing is merged or deployed automatically. It is for learning, not a hosted service or a hardened security product.
 
-The current repository is a single-machine Rust CLI prototype. It already supports Beads v1.4.0, a configurable child-process agent, Linux namespace isolation, durable execution records, resume, artifact-digest verification and approval, and explicit Beads closure. Its sandbox is prototype-grade. Its local state and filesystem worktrees do not yet provide shared multi-user coordination.
+## Where it stands
 
-## Status (2026-12-13)
+**Not ready.** One operator can take a task from ready to a traceable commit with a scripted agent. **No real agent has run**, because the sandbox has no path to a model.
 
-**Not ready for a beta.** The single-operator loop, its recovery and its commit trail work. Model access and release engineering do not.
-
-| Milestone | State |
+| Invariant the beta needs | State |
 |---|---|
-| 0. Beta contract | Partial: execution placement, state ownership, GitHub access and OS release are open; no written threat model |
-| 1. Single-user loop | Partial: no CI |
-| 2. Team coordination | Partial: exclusive claims on one host and state directory only |
-| 3. Isolated executions | Partial: write and network isolation only |
-| 4. Verification and approval | Partial: reviewer names are not authenticated and records are not tamper-evident |
-| 5. Operate the beta | Not started |
+| A ready task starts at most one run | Holds, within one state directory |
+| No agent outlives its operator process | Holds |
+| An agent writes only its checkout | Holds |
+| What is verified is what is applied | Holds |
+| Every claimed task can be retried or released | Holds |
+| An applied commit traces to task, patch, verifier and approver | Holds for `apply`; names are not authenticated |
+| A dependent task starts only after its blocker's change is on the branch | **Broken:** `close` does not require `apply` |
+| A reviewer can reject | **Missing:** no command; `release` is the substitute |
+| An agent can reach a model and nothing else | **Missing** |
+| The gates run on every change, on the target OS | **Missing:** no CI, never run on Rocky |
+| A run cannot exhaust the host | **Missing:** only a time limit |
+| State can be backed up and restored | **Missing** |
 
-### Release blockers, in order
+Evidence so far: the end-to-end suite passes as root and non-root on Ubuntu 24.04. A relay rehearsal of the eight-task scenario passed, with code written outside Manufaktur and replayed into the sandbox. It predates `apply` and is not the acceptance test.
 
-Each is stated as the invariant the beta needs.
+## Path
 
-| # | Invariant | Today |
-|---|---|---|
-| 1 | One ready item starts at most one execution | Fixed: a lock around "check ready, then claim". Claims made with `bd` directly are not covered |
-| 2 | No agent outlives its operator process | Fixed: the sandbox is killed when its `manufaktur` process ends |
-| 3 | Every claimed item can be retried or released | Fixed: `release` cancels an execution and reopens its item |
-| 4 | The log states only what happened | Fixed: approval names the declared reviewer and closure is journalled. Names are not authenticated |
-| 5 | An accepted commit traces to its issue, patch and verifier | Fixed for commits made by `apply`: trailers name issue, execution, patch, verifier files and approver |
-| 6 | An agent can reach a model and nothing else | No model broker exists, so no real agent can run |
-| 7 | The gates run on every change | No CI; nothing has been tested on Rocky Linux |
+Small steps, in order. Each ends with a check that can fail.
 
-Also open: cancel, stop and list commands; worktree cleanup; CPU, memory and disk limits (only a time limit exists); restricting what the sandbox can read; install, backup and upgrade procedures; and whether `bd` telemetry must be disabled.
+### 1. Guard what exists
 
-A relay rehearsal of the eight-task scenario passed: agents wrote each change outside Manufaktur and the files were replayed into the sandbox. It exercised the task chain and artifact handling, **not** the real-model acceptance test. It also showed that the test specification needs UI selectors before its checks can be automated.
+- CI: format, unit tests and the end-to-end suite on every change.
+- Run the suite on the chosen Rocky release. It needs coreutils 8.31, so Rocky 8's stock tools are too old.
 
-### Proposed scope cut (not decided)
+**Done when:** a change that breaks an invariant cannot be merged unnoticed, and the suite passes on the target VM.
 
-**Question:** should the first beta be the existing CLI on one shared VM, with no service?
+### 2. Close the chain
 
-**Objections:** the plan asks for application sign-in and service-side access checks. Anyone with a shell as the service account can edit records. Moving to a service later is rework.
+- `close` requires the patch to be on the branch, with an explicit option for closing without a change.
+- `reject --reviewer <name> --reason <text>`.
 
-**Answer (proposal):** yes, for a trusted team. Run one unprivileged service account on one VM, with agents and verifiers on that VM. Keep state in the current files and embedded Beads, and rely on the lock around "check ready, then claim" (blocker 1). `dev@root` would then mean access to that account, not an application login. This defers the service, shared-state store and worker VMs. It does not give tamper-evident audit, so participants must be told that.
+**Done when:** tests show a dependent task cannot start without its blocker's change.
 
-## Confirmed decisions and open questions
+### 3. Run a real agent
 
-The initial target is one team on a team-managed Linux VM, Rocky Linux family, with GitHub as the only repository provider. The shared application account `dev@root` is accepted for the beta. It records activity only at account level, not which teammate acted. This label does not mean the service or agents should run as Linux root. Corporate identity remains a later direction. See [the beta contract decision record](docs/decisions/0001-beta-contract.md).
+- A model broker that carries inference requests only and keeps the credential outside the sandbox.
+- One pinned agent adapter and model.
+- Log requests, responses and usage, redacted.
+- Add UI selectors to the [acceptance test](docs/acceptance/real-model-multi-task-test.md), then implement its harness and verifiers.
 
-The agent and verifier placement is undecided: they may run on the control VM or on separate worker VM(s). Shared-state ownership and backup, GitHub credential handling, supported Rocky Linux release, and packaging also remain open. Resolve these before building the service execution layer. Milestone 1 can proceed independently.
+**Done when:** all eight tasks pass with a real model, and a test shows the agent can reach nothing but the broker.
 
-Do not build multiple deployment modes, multiple identity providers, or general-purpose credential brokering for the first beta.
+### 4. Make it operable
 
-## Milestones and exit gates
+- `list`, `stop` and worktree cleanup.
+- CPU, memory and disk limits.
+- Hide the state directory and other secrets from the sandbox wherever they are.
+- Install, upgrade, backup and restore, with a restore actually exercised.
+- Decide whether `bd` telemetry must be disabled.
+- Written threat model and a licence file.
 
-### 0. Agree on the beta contract
+**Done when:** someone who did not build it can install, run, recover and restore it from the docs.
 
-**Deliver:** a short architecture decision record for deployment and state ownership; a team/user/role model; supported repository and Linux assumptions; and a beta threat model that names what the namespace sandbox does and does not protect against.
+### 5. Pilot
 
-**Exit gate:** the team can explain where state lives, who can start and approve work, what code and credentials an agent can access, and how to stop a compromised or stuck execution. Any decision that changes the current local-first CLI should be explicit before implementation.
+One design-partner team, one representative week. Collect completion rate, verification failures, recovery time and reported friction, not source code or prompts.
 
-### 1. Make the single-user execution loop reliable
+**Done when:** the week ends without lost data or an unexplained approval.
 
-**Deliver:** repeatable automated tests for init, dependency gating, claim, run, verify, approval, close, tamper invalidation, and interrupted-run recovery. Add tests for Beads CLI/version incompatibility, invalid agent commands, timeout, failed verification, and persistence across process restart. Make execution transitions and failure reasons easy to inspect. Add safe handling for stale work claims and cleanup of abandoned worktrees.
+## Decision needed before step 4
 
-**Progress:** `scripts/test-e2e.sh` covers dependency gating, run-ready selection, verification, approval, explicit closure, tamper rejection, interruption/resume, unsupported Beads versions, invalid agent commands, failed verification, and timeouts. It also covers patch capture and sandbox write isolation. It also covers exclusive claims, operator termination and release. CI integration remains open.
+**Question:** should the first beta be the command line on one shared VM, with no service?
 
-**Exit gate:** CI runs formatting, build, unit tests, and an isolated Beads end-to-end suite. A failed or interrupted operation leaves a recoverable record and never silently marks work complete. Approval and closure continue to be rejected if the artifact digest changes.
+**Objections:** the [beta contract](docs/decisions/0001-beta-contract.md) accepts a shared `dev@root` application sign-in, which implies a service with access checks. Without one, anyone with a shell on the service account can edit records. Building the service later is rework.
 
-### 2. Add a shared team workspace and coordination
+**Answer (proposed, not decided):** yes, for a trusted team. One unprivileged service account on one VM; agents and verifiers on the same VM; state in files and embedded Beads. `dev@root` then means access to that account. This drops the service, shared database and worker VMs from the beta. Participants must be told the audit trail is not tamper-evident.
 
-**Deliver:** one team-scoped workspace; shared `dev@root` sign-in; GitHub and Beads configuration for that workspace; and durable coordination so concurrent operators cannot start duplicate executions for the same ready item. Record the shared principal and each action, while making clear that the system cannot attribute an action to an individual teammate.
+If the answer is no, a service, a shared state store, sign-in and worker placement go between steps 3 and 4, and the contract's open decisions must be settled first.
 
-Start with one team and one supported deployment model. Keep access checks on the service-side execution path, not only in the CLI. Fine-grained per-person roles depend on distinct accounts and are outside the shared-account beta.
+Also open: how GitHub credentials are granted without exposing them to agents, and which Rocky release is supported. Steps 1 to 3 depend on neither the service question nor these, except that step 1 needs the release.
 
-**Exit gate:** at least two team operators can work concurrently through the shared account. Workspace data is inaccessible outside the team deployment. Conflicting claims are handled deterministically and recorded. Audit entries identify `dev@root`, not the individual operator.
+## Not in the first beta
 
-### 3. Run agents as isolated, recoverable executions
+Agent marketplace, agent-to-agent delegation, automatic merge or deploy, broad credential brokering, multi-region scheduling, custom issue tracking, multiple hosting modes.
 
-**Deliver:** a service-managed execution lifecycle with per-run working copies, bounded CPU/memory/disk/time, process-tree termination, safe restart recovery, and durable logs. Keep the network disabled by default. Mediate any repository fetch or other permitted network access outside the agent's unrestricted authority. Pin and report supported agent/runtime versions.
+## Ready to invite the team
 
-Treat the current Linux namespace runner as a prototype boundary, not as sufficient isolation for arbitrary untrusted agents on a shared host. Before inviting external teams, select and implement an isolation level appropriate to the stated threat model, or limit beta agents and infrastructure to trusted, controlled use. Do not pass host credentials into the sandbox.
-
-**Deliver also:** a narrow model broker that carries inference requests only and keeps credentials outside the sandbox.
-
-**Exit gate:** parallel executions cannot write outside their own worktrees or access another team's data. Operators can stop an execution, identify its shared-account actor and state, recover or abandon it safely, and account for its resource use. Sandbox escape and cross-workspace access tests pass for the chosen beta boundary.
-
-### 4. Make verification and approval team-grade
-
-**Deliver:** verifiers run against the exact saved candidate artifact in a controlled environment; evidence records the command, result, time, and artifact digest; reviewers see the diff and evidence before approval; and approval records the shared `dev@root` principal and scope. Any artifact change invalidates verification and approval. Keep approval human-triggered, while recognizing that a shared login cannot prove which teammate approved.
-
-Keep Beads closure explicit and downstream of approval. Record the shared principal that requested closure and the result. Do not add automatic merge or deployment to the beta.
-
-An eight-task real-model acceptance-test design is drafted in `docs/acceptance/real-model-multi-task-test.md`. It exercises cumulative local web-app work through Beads, the narrow model broker, per-task verification and approval, and retained redacted run logs. The run itself remains gated on target VM specifications and the corresponding model/broker/agent choices; no provider or app stack is assumed by the design.
-
-**Exit gate:** one team operator can execute and another can review through the shared account. The system refuses approval or closure when evidence is missing, stale, or for a different artifact. The audit trail reconstructs the decision and its artifact, but attributes it only to `dev@root`.
-
-### 5. Operate a small-team beta
-
-**Deliver:** installation and upgrade instructions for the chosen deployment model; workspace setup and teardown; tested backup and restore; health and capacity indicators; searchable execution logs; version and migration policy; and a clear incident, vulnerability-reporting, and support process. Add alerts for failed executions, exhausted capacity, stale claims, and backup failures.
-
-Invite one small design-partner team first. Keep onboarding controlled and review access before adding another team. Collect task completion rate, time to recover interrupted work, verification failure rate, duplicate-claim incidents, and operator-reported friction. Avoid collecting agent prompts or source code for product analytics unless the team explicitly opts in.
-
-**Exit gate:** the team completes a representative week of work without data loss or unresolved authorization failures. A restore exercise succeeds. Every execution has an execution ID and a complete artifact, verification, and approval history under the shared principal. Known limits and a rollback path are documented.
-
-## Beta acceptance checklist
-
-- Multiple team operators can use the shared `dev@root` account to access one team workspace; data remains inside the team-managed deployment.
-- Beads remains the source of task/dependency state; Manufaktur remains authoritative for execution and approval state.
-- Ready work cannot be claimed twice by concurrent operators.
-- Every run has a durable execution ID, shared-account actor, lifecycle state, bounded authority, resource/time limits, logs, and a recoverable worktree.
-- Verification is independent of agent success and is tied to an immutable artifact digest.
-- Human approval is recorded under `dev@root` and is invalidated by any artifact change; individual attribution is not available in this beta.
-- Beads closure happens only after the configured approval gate and an explicit closure action.
-- Backup, restore, upgrade, stop, and incident procedures have been exercised.
-- The beta threat model and known sandbox limitations are visible to every participant.
-
-## Keep out of the first beta
-
-Do not add a general agent marketplace, arbitrary agent-to-agent delegation, automatic merge or deploy, broad provider credential access, multi-region scheduling, custom issue tracking, or multiple hosting modes. Revisit these only after the team beta demonstrates that shared coordination, safe execution, recovery, and artifact-level approval work in practice.
-
-## How to schedule the work
-
-Treat the milestones as ordered gates, not calendar promises. Estimate after the worker placement, shared-state ownership, and GitHub access decisions are made. The riskiest work is the transition from a local CLI and local files to shared coordination and a service-controlled execution boundary. Validate that design with the small team before broadening the beta.
+- Every invariant in the table above holds, or its gap is written down and accepted.
+- The acceptance test passes with a real model on the target VM.
+- A restore has been exercised.
+- Participants have read the threat model and the sandbox limits.
