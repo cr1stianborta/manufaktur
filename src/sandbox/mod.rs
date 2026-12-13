@@ -3,83 +3,21 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// Runs outside the sandbox, where the sandboxed program cannot signal it.
-/// It is told when the operator process dies and then kills the sandbox.
-const SUPERVISOR_SCRIPT: &str = r#"
-operator="$1"; shift
-job= stopped=
-stop() { stopped=1; [ -z "$job" ] || kill -KILL "$job" 2>/dev/null; }
-trap stop HUP INT QUIT TERM
-# The operator may have died before the death signal was armed.
-[ "$PPID" = "$operator" ] || exit 1
-"$@" </dev/null &
-job=$!
-[ -z "$stopped" ] || kill -KILL "$job" 2>/dev/null
-while :; do
-  wait "$job"; status=$?
-  kill -0 "$job" 2>/dev/null || exit "$status"
-done
-"#;
+const SUPERVISOR_SCRIPT: &str = include_str!("supervisor.sh");
 
-const SANDBOX_SCRIPT: &str = r#"
-set -eu
-time_limit="$1"
-shift
-program="$1"
-shift
-mount --make-rprivate /
-mount -t tmpfs -o size=1g tmpfs /tmp
-mkdir -p /tmp/manufaktur /tmp/manufaktur/workspace
-mount --bind /proc/self/cwd /tmp/manufaktur/workspace
-mount -t tmpfs tmpfs /home
-mount -t tmpfs tmpfs /root
-mount -t tmpfs tmpfs /run
-mkdir -p /home/agent
+const SANDBOX_SCRIPT: &str = include_str!("sandbox.sh");
 
-# A private /dev: the host's block devices must not be reachable.
-mkdir /tmp/dev
-# Mode 755: in a sticky directory, `> /dev/null` fails for a non-root operator.
-mount -t tmpfs -o mode=755 tmpfs /tmp/dev
-for node in null zero full random urandom tty; do
-  : > "/tmp/dev/$node"
-  mount --bind "/dev/$node" "/tmp/dev/$node"
-done
-mkdir /tmp/dev/shm
-ln -s /proc/self/fd /tmp/dev/fd
-ln -s /proc/self/fd/0 /tmp/dev/stdin
-ln -s /proc/self/fd/1 /tmp/dev/stdout
-ln -s /proc/self/fd/2 /tmp/dev/stderr
-mount --rbind /tmp/dev /dev
-umount -R /tmp/dev
-
-# Everything else is read-only, apart from the private tmpfs mounts and the
-# workspace.
-for path in /proc/sys /proc/sysrq-trigger; do
-  [ ! -e "$path" ] || mount --bind "$path" "$path"
-done
-for escaped in $(awk '{print $5}' /proc/self/mountinfo); do
-  point=$(printf "$(printf '%s' "$escaped" | sed 's/%/%%/g')")
-  case "$point" in
-    /dev/*|/proc|/tmp|/tmp/*|/home|/home/*|/root|/root/*|/run|/run/*) continue ;;
-  esac
-  mount -o remount,bind,ro "$point"
-done
-mount -t tmpfs tmpfs /dev/shm
-
-cd /tmp/manufaktur/workspace
-export HOME=/home/agent
-export TMPDIR=/tmp
-export PATH=/usr/local/bin:/usr/bin:/bin
-# Whoever built these mounts can also undo them. A nested user namespace locks
-# them, so the program cannot make anything writable or uncover hidden paths.
-# `timeout` stays PID 1: the program cannot stop or kill it, and it must not
-# change user namespace itself, which would clear the signal that ends the
-# sandbox together with its parent. The supervisor starts us in the background,
-# so SIGINT and SIGQUIT are restored for the program.
-exec timeout --signal=TERM --kill-after=5s "${time_limit}s" \
-  unshare --user --map-root-user --mount --net -- \
-  env --default-signal=INT,QUIT "$program" "$@"
-"#;
+/// One program to run against one checkout.
+pub struct SandboxRequest<'a> {
+    pub workspace: &'a Path,
+    pub program: &'a str,
+    pub args: &'a [String],
+    pub task_id: &'a str,
+    pub execution_id: &'a str,
+    pub prompt: &'a str,
+    pub stdout: &'a Path,
+    pub stderr: &'a Path,
+}
 
 pub struct SandboxOutcome {
     pub exit_code: Option<i32>,
@@ -97,17 +35,17 @@ pub struct SandboxRunner {
 }
 
 impl SandboxRunner {
-    pub fn execute(
-        &self,
-        workspace: &Path,
-        program: &str,
-        args: &[String],
-        task_id: &str,
-        execution_id: &str,
-        prompt: &str,
-        stdout_path: &Path,
-        stderr_path: &Path,
-    ) -> Result<SandboxOutcome, String> {
+    pub fn execute(&self, request: &SandboxRequest) -> Result<SandboxOutcome, String> {
+        let &SandboxRequest {
+            workspace,
+            program,
+            args,
+            task_id,
+            execution_id,
+            prompt,
+            stdout: stdout_path,
+            stderr: stderr_path,
+        } = request;
         if self.timeout_seconds == 0 {
             return Err("timeout must be greater than zero".to_owned());
         }
@@ -223,16 +161,19 @@ mod tests {
         let runner = SandboxRunner {
             timeout_seconds: 10,
         };
-        let outcome = runner.execute(
-            &workspace,
-            "/bin/sh",
-            &["-c".into(), "test -z \"$(find /home -mindepth 1 -maxdepth 1 -type f -print -quit)\" && test \"$HOME\" = /home/agent && test -r /etc/hostname && echo fake-ok".into()],
-            "bd-test",
-            "exec-test",
-            "fake prompt",
-            &stdout,
-            &stderr,
-        ).unwrap();
+        let script = "test -z \"$(find /home -mindepth 1 -maxdepth 1 -type f -print -quit)\" && test \"$HOME\" = /home/agent && test -r /etc/hostname && echo fake-ok";
+        let outcome = runner
+            .execute(&SandboxRequest {
+                workspace: &workspace,
+                program: "/bin/sh",
+                args: &["-c".into(), script.into()],
+                task_id: "bd-test",
+                execution_id: "exec-test",
+                prompt: "fake prompt",
+                stdout: &stdout,
+                stderr: &stderr,
+            })
+            .unwrap();
         assert!(
             outcome.success(),
             "stderr: {}",
