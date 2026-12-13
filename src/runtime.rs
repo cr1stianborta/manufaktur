@@ -2,7 +2,7 @@ use crate::beads::{BeadsClient, WorkItem};
 use crate::sandbox::{SandboxRunner, expand_agent_args};
 use crate::state::{
     ApprovalDecision, Closure, ExecutionRecord, ExecutionStatus, ExecutionStore, FileDigest,
-    VerificationEvidence, now_ms,
+    Rejection, VerificationEvidence, now_ms,
 };
 use std::fs::{self, File};
 use std::io::Write;
@@ -147,6 +147,7 @@ impl Runtime {
             verification: None,
             approval: None,
             applied_commit: None,
+            rejection: None,
             closure: None,
             created_at_ms: now,
             updated_at_ms: now,
@@ -250,7 +251,6 @@ impl Runtime {
             ExecutionStatus::AwaitingVerification
                 | ExecutionStatus::Verified
                 | ExecutionStatus::Approved
-                | ExecutionStatus::Rejected
         ) {
             return Err(format!(
                 "cannot verify execution in state {}",
@@ -365,10 +365,7 @@ impl Runtime {
         reviewer: &str,
         scope: &str,
     ) -> Result<ExecutionRecord, String> {
-        let reviewer = reviewer.trim();
-        if reviewer.is_empty() || reviewer.chars().any(char::is_control) {
-            return Err("reviewer must be a non-empty name on one line".to_owned());
-        }
+        let reviewer = one_line("reviewer", reviewer)?;
         let _execution = self.store.lock_execution(id)?;
         let mut record = self.store.load(id)?;
         if record.status != ExecutionStatus::Verified {
@@ -409,6 +406,46 @@ impl Runtime {
             &mut record,
             ExecutionStatus::Approved,
             &format!("approved by {reviewer}; scope: {scope}"),
+        )?;
+        Ok(record)
+    }
+
+    /// Refuses a candidate for good and withdraws any approval. The Beads item
+    /// stays claimed until the run is released.
+    pub fn reject(
+        &self,
+        id: &str,
+        reviewer: &str,
+        reason: &str,
+    ) -> Result<ExecutionRecord, String> {
+        let reviewer = one_line("reviewer", reviewer)?;
+        let reason = one_line("reason", reason)?;
+        let _execution = self.store.lock_execution(id)?;
+        let mut record = self.store.load(id)?;
+        refuse_if_final(&record)?;
+        if !matches!(
+            record.status,
+            ExecutionStatus::AwaitingVerification
+                | ExecutionStatus::Verified
+                | ExecutionStatus::Approved
+        ) {
+            return Err(format!(
+                "cannot reject execution in state {}",
+                record.status
+            ));
+        }
+        record.approval = None;
+        record.rejection = Some(Rejection {
+            artifact_digest: record.artifact_digest.clone(),
+            reviewer: reviewer.to_owned(),
+            reason: reason.to_owned(),
+            timestamp_ms: now_ms(),
+        });
+        let patch = record.artifact_digest.clone().unwrap_or_default();
+        self.store.transition(
+            &mut record,
+            ExecutionStatus::Rejected,
+            &format!("rejected by {reviewer}: {reason} (patch sha256:{patch})"),
         )?;
         Ok(record)
     }
@@ -702,6 +739,15 @@ impl Runtime {
         }
         Ok(())
     }
+}
+
+/// Text that goes into the journal and commit trailers.
+fn one_line<'a>(what: &str, value: &'a str) -> Result<&'a str, String> {
+    let value = value.trim();
+    if value.is_empty() || value.chars().any(char::is_control) {
+        return Err(format!("{what} must be non-empty text on one line"));
+    }
+    Ok(value)
 }
 
 /// An applied or closed execution is history: its evidence must not change.

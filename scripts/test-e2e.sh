@@ -385,6 +385,38 @@ apply "$EXEC" && fail 'applied onto a branch that moved after verification'
 [[ "$(git -C "$REPO" rev-parse HEAD)" == "$MOVED" && ! -e "$REPO/audit-b.txt" ]] \
   || fail 'a refused apply changed the branch'
 
+# A rejected run can never be approved or applied, whatever state it was in.
+reject() { "$BIN" reject "${MF[@]}" --execution "$1" "${@:2}" >/dev/null 2>&1; }
+state_of() { "$BIN" status "${MF[@]}" --execution "$1" | field status; }
+candidate audit-c.txt
+reject "$EXEC" --reason 'no name' && fail 'rejected without a named reviewer'
+reject "$EXEC" --reviewer e2e && fail 'rejected without a reason'
+reject "$EXEC" --reviewer e2e --reason "$(printf 'x\ny')" && fail 'accepted a multi-line reason'
+reject "$EXEC" --reviewer 'relay bot' --reason 'wrong file' || fail 'cannot reject a verified run'
+[[ "$(state_of "$EXEC")" == rejected ]] || fail 'the run is not marked rejected'
+journal "$EXEC" | grep -Fq 'rejected by relay bot: wrong file' || fail 'the journal does not record the rejection'
+approve "$EXEC" --reviewer e2e && fail 'approved a rejected run'
+verify_sh "$EXEC" true >/dev/null 2>&1 && fail 're-verified a rejected run'
+apply "$EXEC" && fail 'applied a rejected run'
+"$BIN" close "${MF[@]}" --execution "$EXEC" --without-apply --reason no >/dev/null 2>&1 \
+  && fail 'closed a rejected run'
+is_ready "$ITEM" && fail 'rejecting released the item'
+release "$EXEC" || fail 'cannot release a rejected run'
+is_ready "$ITEM" || fail 'the item of a released rejected run is not ready'
+reject "$EXEC" --reviewer e2e --reason again && fail 'rejected a released run'
+
+# Approval can be withdrawn until the change is applied.
+candidate audit-d.txt
+approve "$EXEC" --reviewer e2e
+reject "$EXEC" --reviewer e2e --reason 'second look' || fail 'cannot reject an approved run'
+"$BIN" status "${MF[@]}" --execution "$EXEC" | grep -Fq '"approval": null' || fail 'the approval survived rejection'
+apply "$EXEC" && fail 'applied after the approval was withdrawn'
+
+candidate audit-e.txt
+approve "$EXEC" --reviewer e2e
+apply "$EXEC" || fail 'cannot apply'
+reject "$EXEC" --reviewer e2e --reason late && fail 'rejected a change that is on the branch'
+
 [[ $ISOLATION_FAILED -eq 0 ]] || exit 1
 
-echo 'PASS: dependency gating, verify/approve/close, tamper rejection, invalid Beads/agent, failed verification, timeout, interruption and resume, patch capture and write isolation, exclusive claims, operator termination, release, audit trail'
+echo 'PASS: dependency gating, verify/approve/close, tamper rejection, invalid Beads/agent, failed verification, timeout, interruption and resume, patch capture and write isolation, exclusive claims, operator termination, release, rejection, audit trail'

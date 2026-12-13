@@ -63,6 +63,7 @@ Closing releases dependent tasks, so `close` requires the applied commit to be o
 | `status` | Show an execution record |
 | `verify` | Run your check against a fresh checkout with the patch applied |
 | `approve` | Approve the verified patch under a reviewer name |
+| `reject` | Refuse a patch for good, under a reviewer name and reason |
 | `apply` | Commit the approved patch and fast-forward the current branch |
 | `close` | Close the Beads task once its change is on the branch |
 | `resume` | Restart an interrupted run in its existing checkout |
@@ -96,7 +97,7 @@ Both are ordinary programs that run in the sandbox, with the checkout as the wor
 |---|---|
 | Agent or verification failed | Read `<state-dir>/evidence/<execution_id>/`, then `release` and run again |
 | `manufaktur` was stopped mid-run | The agent is stopped with it. `resume --assume-stopped`, or `release` |
-| You do not want the change | `release` |
+| You do not want the change | `reject`, then `release` to make the task ready again |
 | `apply` says the branch has moved | `release` and run again from the new head |
 
 ## Testing

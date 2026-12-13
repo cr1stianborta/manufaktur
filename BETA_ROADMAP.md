@@ -19,7 +19,7 @@ An invite-only beta for one small, trusted engineering team: Beads tasks, config
 | Every claimed task can be retried or released | Holds |
 | An applied commit traces to task, patch, verifier and approver | Holds for `apply`; names are not authenticated |
 | A dependent task starts only after its blocker's change is on the branch | Holds at `close`, unless overridden with `--without-apply`; not if `bd` is used directly |
-| A reviewer can reject | **Missing:** no command; `release` is the substitute |
+| A reviewer can reject | Holds: `reject` is final for that run; names are not authenticated |
 | An agent can reach a model and nothing else | **Missing** |
 | The gates run on every change, on the target OS | **Missing:** no CI, never run on Rocky |
 | A run cannot exhaust the host | **Missing:** only a time limit |
@@ -41,9 +41,9 @@ Small steps, in order. Each ends with a check that can fail.
 ### 2. Close the chain
 
 - Done: `close` requires the patch to be on the branch, unless `--without-apply` is passed.
-- `reject --reviewer <name> --reason <text>`.
+- Done: `reject --reviewer <name> --reason <text>`.
 
-**Done when:** tests show a dependent task cannot start without its blocker's change (done), and a rejected run cannot be approved or applied.
+**Done when:** tests show a dependent task cannot start without its blocker's change (done), and a rejected run cannot be approved or applied (done).
 
 ### 3. Run a real agent
 

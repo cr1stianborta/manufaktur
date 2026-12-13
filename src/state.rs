@@ -75,6 +75,15 @@ pub struct ApprovalDecision {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Rejection {
+    /// The patch that was captured when the run was rejected.
+    pub artifact_digest: Option<String>,
+    pub reviewer: String,
+    pub reason: String,
+    pub timestamp_ms: u128,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExecutionRecord {
     pub execution_id: String,
     pub work_item: WorkItem,
@@ -92,6 +101,8 @@ pub struct ExecutionRecord {
     pub artifact_path: Option<PathBuf>,
     pub verification: Option<VerificationEvidence>,
     pub approval: Option<ApprovalDecision>,
+    #[serde(default)]
+    pub rejection: Option<Rejection>,
     /// Commit made by `apply`.
     #[serde(default)]
     pub applied_commit: Option<String>,
@@ -285,7 +296,7 @@ fn is_legal_transition(from: ExecutionStatus, to: ExecutionStatus) -> bool {
             | (Interrupted, Running | Failed | Cancelled)
             | (
                 AwaitingVerification,
-                Verified | Interrupted | Failed | Cancelled
+                Verified | Rejected | Interrupted | Failed | Cancelled
             )
             | (
                 Verified,
@@ -297,7 +308,7 @@ fn is_legal_transition(from: ExecutionStatus, to: ExecutionStatus) -> bool {
             )
             | (Approved, AwaitingVerification | Rejected | Cancelled)
             | (Failed, Cancelled)
-            | (Rejected, AwaitingVerification | Cancelled)
+            | (Rejected, Cancelled)
     )
 }
 
@@ -344,6 +355,7 @@ mod tests {
             verification: None,
             approval: None,
             applied_commit: None,
+            rejection: None,
             closure: None,
             created_at_ms: now,
             updated_at_ms: now,

@@ -139,6 +139,22 @@ enum Commands {
         #[arg(long, default_value = "bd")]
         bd: PathBuf,
     },
+    /// Refuse a candidate so it can never be approved or applied.
+    Reject {
+        #[arg(long)]
+        execution: String,
+        /// Name of whoever rejects. Recorded as declared, not authenticated.
+        #[arg(long)]
+        reviewer: String,
+        #[arg(long)]
+        reason: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long, default_value = "bd")]
+        bd: PathBuf,
+    },
     /// Commit the approved patch and advance the checked-out branch to it.
     Apply {
         #[arg(long)]
@@ -313,6 +329,23 @@ fn run(cli: Cli) -> Result<(), String> {
                 scope,
             },
         ),
+        Commands::Reject {
+            execution,
+            reviewer,
+            reason,
+            repo,
+            state_dir,
+            bd,
+        } => (
+            repo,
+            state_dir,
+            bd,
+            Action::Reject {
+                execution,
+                reviewer,
+                reason,
+            },
+        ),
         Commands::Release {
             execution,
             repo,
@@ -424,6 +457,14 @@ fn run(cli: Cli) -> Result<(), String> {
             let record = runtime.approve(&execution, &reviewer, &scope)?;
             print_record(&record)?;
         }
+        Action::Reject {
+            execution,
+            reviewer,
+            reason,
+        } => {
+            let record = runtime.reject(&execution, &reviewer, &reason)?;
+            print_record(&record)?;
+        }
         Action::Release { execution } => {
             let record = runtime.release(&execution)?;
             print_record(&record)?;
@@ -518,6 +559,11 @@ enum Action {
     },
     Status {
         execution: String,
+    },
+    Reject {
+        execution: String,
+        reviewer: String,
+        reason: String,
     },
     Close {
         execution: String,
