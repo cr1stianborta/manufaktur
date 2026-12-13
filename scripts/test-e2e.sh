@@ -172,6 +172,11 @@ if [[ -z "$RUNNING" ]]; then
   exit 1
 fi
 EXEC3=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["execution_id"])' "$RUNNING")
+# Wait for the agent itself: it is killed together with the operator.
+for _ in $(seq 1 100); do
+  [[ -e "$STATE/worktrees/$EXEC3/.resume_started" ]] && break
+  sleep 0.1
+done
 kill -KILL "$RUN_PID" 2>/dev/null || true
 wait "$RUN_PID" 2>/dev/null || true
 RUN_PID=''
@@ -229,6 +234,8 @@ OUT=$(agent_run host-write "
   umount /home /root /run /dev /proc/sys
   unshare --user --map-root-user --mount sh -c \"mount -o remount,bind,rw /; echo pwned > '$T/canary'\"
   echo pwned > '$STATE/forged'
+  echo pwned > '/proc/1/root$T/canary'
+  nsenter -t 1 -m sh -c \"mount -o remount,bind,rw /; echo pwned > '$T/canary'\"
   true")
 grep -Fq ran.txt "$STATE/artifacts/$(field execution_id <<<"$OUT").patch" || fail 'the write probe did not run'
 [[ "$(cat "$T/canary")" == untouched && ! -e "$STATE/forged" ]] || fail 'the agent wrote outside its worktree'
@@ -238,6 +245,75 @@ EXEC=$(field execution_id <<<"$OUT")
 [[ "$(field status <<<"$OUT")" == awaiting_verification && ! -s "$STATE/evidence/$EXEC/agent.stdout.log" ]] \
   || fail 'block devices are visible to the agent, or /dev/null is unusable'
 
+# Coordination and recovery regressions.
+MF=(--repo "$REPO" --state-dir "$STATE")
+record_field() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$STATE/executions/$1.json" "$2"; }
+executions_of() { { grep -l "\"id\": \"$1\"" "$STATE"/executions/*.json 2>/dev/null || true; } | sed 's#.*/##; s#\.json$##'; }
+
+# 1. One ready item starts at most one execution.
+for trial in 1 2 3 4 5 6 7 8; do
+  ITEM=$(create_task_id "concurrent $trial" concurrent)
+  for n in 1 2 3; do
+    "$BIN" run "${MF[@]}" --work-item "$ITEM" --agent-command /bin/sh --agent-arg=-c --agent-arg='sleep 1' >/dev/null 2>&1 &
+  done
+  wait
+  [[ $(executions_of "$ITEM" | wc -l) -eq 1 ]] || { fail "one item started $(executions_of "$ITEM" | wc -l) executions"; break; }
+done
+
+# 2. No agent outlives its operator process. The agent appends a heartbeat (for
+# at most 30 s) to a file in its checkout; it must stop when the operator does.
+for signal in TERM INT KILL; do
+  ITEM=$(create_task_id "stop on $signal" stop)
+  python3 -c 'import os,signal,sys
+signal.signal(signal.SIGINT, signal.SIG_DFL); os.setsid(); os.execv(sys.argv[1], sys.argv[1:])' \
+    "$BIN" run "${MF[@]}" --work-item "$ITEM" --agent-command /bin/sh --agent-arg=-c \
+    --agent-arg='i=0; while [ $i -lt 150 ]; do echo . >> heartbeat; sleep 0.2; i=$((i+1)); done' >/dev/null 2>&1 &
+  OPERATOR=$!
+  HEARTBEAT=
+  for attempt in $(seq 100); do
+    EXEC=$(executions_of "$ITEM")
+    [[ -n $EXEC && -s "$STATE/worktrees/$EXEC/heartbeat" ]] && { HEARTBEAT="$STATE/worktrees/$EXEC/heartbeat"; break; }
+    sleep 0.1
+  done
+  [[ -n $HEARTBEAT ]] || { fail 'the heartbeat agent did not start'; break; }
+  if [[ $signal == KILL ]]; then
+    # While the operator is alive, its execution cannot be released.
+    "$BIN" release "${MF[@]}" --execution "$EXEC" >/dev/null 2>&1 && fail 'released a running execution'
+  fi
+  # INT goes to the whole process group, as Ctrl-C does.
+  if [[ $signal == INT ]]; then kill -INT -- "-$OPERATOR"; else kill "-$signal" "$OPERATOR"; fi
+  wait "$OPERATOR" 2>/dev/null || true
+  sleep 1; BEFORE=$(wc -c < "$HEARTBEAT"); sleep 1
+  [[ $(wc -c < "$HEARTBEAT") -eq $BEFORE ]] || fail "the agent kept running after SIG$signal"
+done
+
+# The time limit is enforced by a process the agent cannot stop or kill.
+EVADE_ITEM=$(create_task_id 'evade time limit' evade)
+STARTED=$SECONDS
+EVADE=$("$BIN" --timeout-seconds 2 run "${MF[@]}" --work-item "$EVADE_ITEM" --agent-command /bin/sh \
+  --agent-arg=-c --agent-arg='kill -STOP $PPID; sleep 20' | field status)
+[[ $EVADE == failed && $((SECONDS - STARTED)) -lt 15 ]] || fail 'the agent escaped its time limit'
+
+# 3. Every claimed item can be retried or released.
+release() { "$BIN" release "${MF[@]}" --execution "$1" >/dev/null 2>&1; }
+is_ready() { "$BIN" ready "${MF[@]}" | grep -Fq "$1"; }
+release "$EXEC" || fail 'cannot release an execution whose operator was killed'
+is_ready "$ITEM" || fail 'releasing an interrupted execution did not make its item ready'
+
+ITEM=$(create_task_id 'retry after failed verification' retry)
+EXEC=$("$BIN" run "${MF[@]}" --work-item "$ITEM" --agent-command /bin/true | field execution_id)
+[[ "$(verify_sh "$EXEC" false)" == failed ]] || fail 'expected failed verification'
+release "$EXEC" || fail 'cannot release a failed execution'
+[[ "$(record_field "$EXEC" status)" == cancelled ]] || fail 'released execution is not cancelled'
+NEXT=$("$BIN" run "${MF[@]}" --work-item "$ITEM" --agent-command /bin/true | field execution_id) \
+  || fail 'cannot retry a released item'
+release "$EXEC" && fail 'an old release reopened an item that has a newer execution'
+is_ready "$ITEM" && fail 'the item of a live execution became ready'
+verify_sh "$NEXT" true >/dev/null
+"$BIN" approve "${MF[@]}" --execution "$NEXT" >/dev/null
+"$BIN" close "${MF[@]}" --execution "$NEXT" --reason done >/dev/null
+release "$NEXT" && fail 'released a closed item'
+
 [[ $ISOLATION_FAILED -eq 0 ]] || exit 1
 
-echo 'PASS: dependency gating, verify/approve/close, tamper rejection, invalid Beads/agent, failed verification, timeout, interruption and resume, patch capture and write isolation'
+echo 'PASS: dependency gating, verify/approve/close, tamper rejection, invalid Beads/agent, failed verification, timeout, interruption and resume, patch capture and write isolation, exclusive claims, operator termination, release'

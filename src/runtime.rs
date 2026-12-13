@@ -57,6 +57,7 @@ impl Runtime {
         agent_program: &str,
         agent_args: Vec<String>,
     ) -> Result<ExecutionRecord, String> {
+        let claims = self.store.lock_claims()?;
         let item = self
             .beads
             .ready()?
@@ -64,7 +65,7 @@ impl Runtime {
             .next()
             .ok_or_else(|| "no ready Beads work items".to_owned())?;
         let item = self.beads.show(&item.id)?;
-        self.start_new(item, agent_program.to_owned(), agent_args)
+        self.start_new(claims, item, agent_program.to_owned(), agent_args)
     }
 
     pub fn run(
@@ -74,15 +75,17 @@ impl Runtime {
         agent_args: Vec<String>,
     ) -> Result<ExecutionRecord, String> {
         self.store.ensure_layout()?;
+        let claims = self.store.lock_claims()?;
         let ready = self.beads.ready()?;
         if !ready.iter().any(|item| item.id == work_item_id) {
             return Err(format!("work item {work_item_id} is not currently ready"));
         }
         let item = self.beads.show(work_item_id)?;
-        self.start_new(item, agent_program.to_owned(), agent_args)
+        self.start_new(claims, item, agent_program.to_owned(), agent_args)
     }
 
     pub fn resume(&self, id: &str, assume_stopped: bool) -> Result<ExecutionRecord, String> {
+        let _execution = self.store.lock_execution(id)?;
         let mut record = self.store.load(id)?;
         match record.status {
             ExecutionStatus::Running if assume_stopped => {
@@ -114,11 +117,13 @@ impl Runtime {
 
     fn start_new(
         &self,
+        claims: File,
         item: WorkItem,
         agent_program: String,
         agent_args: Vec<String>,
     ) -> Result<ExecutionRecord, String> {
         let id = ExecutionStore::new_id();
+        let _execution = self.store.lock_execution(&id)?;
         let worktree = self.store.root().join("worktrees").join(&id);
         let now = now_ms();
         let mut record = ExecutionRecord {
@@ -167,6 +172,7 @@ impl Runtime {
             return Err(error);
         }
         self.store.save(&record, "Beads work item claimed")?;
+        drop(claims);
         self.store.transition(
             &mut record,
             ExecutionStatus::Running,
@@ -234,6 +240,7 @@ impl Runtime {
         command: &str,
         args: &[String],
     ) -> Result<ExecutionRecord, String> {
+        let _execution = self.store.lock_execution(id)?;
         let mut record = self.store.load(id)?;
         if !matches!(
             record.status,
@@ -347,6 +354,7 @@ impl Runtime {
     }
 
     pub fn approve(&self, id: &str, scope: &str) -> Result<ExecutionRecord, String> {
+        let _execution = self.store.lock_execution(id)?;
         let mut record = self.store.load(id)?;
         if record.status != ExecutionStatus::Verified {
             return Err(format!(
@@ -392,6 +400,7 @@ impl Runtime {
     }
 
     pub fn close_work_item(&self, id: &str, reason: &str) -> Result<(), String> {
+        let _execution = self.store.lock_execution(id)?;
         let mut record = self.store.load(id)?;
         if record.status != ExecutionStatus::Approved {
             return Err(format!(
@@ -418,6 +427,42 @@ impl Runtime {
             );
         }
         self.beads.close(&record.work_item.id, reason)
+    }
+
+    /// Gives up an execution and makes its Beads item ready again.
+    pub fn release(&self, id: &str) -> Result<ExecutionRecord, String> {
+        let _execution = self.store.lock_execution(id)?;
+        let _claims = self.store.lock_claims()?;
+        let mut record = self.store.load(id)?;
+        if record.status == ExecutionStatus::Cancelled {
+            return Err(format!("execution {id} is already released"));
+        }
+        // Reopening on behalf of an old execution would free an item that a
+        // newer one holds.
+        if let Some(newer) = self.store.list()?.into_iter().find(|other| {
+            other.work_item.id == record.work_item.id
+                && other.created_at_ms > record.created_at_ms
+                && other.status != ExecutionStatus::Cancelled
+        }) {
+            return Err(format!(
+                "work item {} belongs to newer execution {}",
+                record.work_item.id, newer.execution_id
+            ));
+        }
+        if self.beads.show(&record.work_item.id)?.status == "closed" {
+            return Err(format!(
+                "work item {} is closed; there is nothing to release",
+                record.work_item.id
+            ));
+        }
+        // Reopen first: if recording the cancellation fails, release can be rerun.
+        self.beads.reopen(&record.work_item.id)?;
+        self.store.transition(
+            &mut record,
+            ExecutionStatus::Cancelled,
+            "released by operator; Beads item reopened",
+        )?;
+        Ok(record)
     }
 
     pub fn status(&self, id: &str) -> Result<ExecutionRecord, String> {

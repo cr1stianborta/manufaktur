@@ -136,6 +136,17 @@ enum Commands {
         #[arg(long, default_value = "bd")]
         bd: PathBuf,
     },
+    /// Cancel an execution and make its Beads item ready again.
+    Release {
+        #[arg(long)]
+        execution: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long, default_value = "bd")]
+        bd: PathBuf,
+    },
     /// Show a durable execution record.
     Status {
         #[arg(long)]
@@ -269,6 +280,12 @@ fn run(cli: Cli) -> Result<(), String> {
             state_dir,
             bd,
         } => (repo, state_dir, bd, Action::Approve { execution, scope }),
+        Commands::Release {
+            execution,
+            repo,
+            state_dir,
+            bd,
+        } => (repo, state_dir, bd, Action::Release { execution }),
         Commands::Status {
             execution,
             repo,
@@ -356,6 +373,10 @@ fn run(cli: Cli) -> Result<(), String> {
             let record = runtime.approve(&execution, &scope)?;
             print_record(&record)?;
         }
+        Action::Release { execution } => {
+            let record = runtime.release(&execution)?;
+            print_record(&record)?;
+        }
         Action::Status { execution } => {
             let record = runtime.status(&execution)?;
             print_record(&record)?;
@@ -432,6 +453,9 @@ enum Action {
     Approve {
         execution: String,
         scope: String,
+    },
+    Release {
+        execution: String,
     },
     Status {
         execution: String,

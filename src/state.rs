@@ -108,6 +108,53 @@ impl ExecutionStore {
         format!("exec-{nanos:x}-{:x}", std::process::id())
     }
 
+    /// Held around "check ready, then claim" so that one ready item starts at
+    /// most one execution. Released when the returned file is dropped.
+    pub fn lock_claims(&self) -> Result<File, String> {
+        let file = self.lock_file("claims")?;
+        file.lock()
+            .map_err(|e| format!("cannot lock work claims: {e}"))?;
+        Ok(file)
+    }
+
+    /// Held for as long as a process is changing an execution. The kernel drops
+    /// it if that process dies, so a held lock always means a live operator.
+    pub fn lock_execution(&self, id: &str) -> Result<File, String> {
+        validate_id(id)?;
+        let file = self.lock_file(id)?;
+        file.try_lock()
+            .map_err(|e| format!("execution {id} is in use by another process ({e})"))?;
+        Ok(file)
+    }
+
+    fn lock_file(&self, name: &str) -> Result<File, String> {
+        let directory = self.root.join("locks");
+        fs::create_dir_all(&directory).map_err(|e| format!("cannot create lock directory: {e}"))?;
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(directory.join(format!("{name}.lock")))
+            .map_err(|e| format!("cannot open lock {name}: {e}"))
+    }
+
+    pub fn list(&self) -> Result<Vec<ExecutionRecord>, String> {
+        let entries = fs::read_dir(self.root.join("executions"))
+            .map_err(|e| format!("cannot list executions: {e}"))?;
+        let mut records = Vec::new();
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            if path.extension().is_some_and(|ext| ext == "json") {
+                let bytes = fs::read(&path)
+                    .map_err(|e| format!("cannot read execution {}: {e}", path.display()))?;
+                records.push(
+                    serde_json::from_slice(&bytes)
+                        .map_err(|e| format!("invalid execution record: {e}"))?,
+                );
+            }
+        }
+        Ok(records)
+    }
+
     pub fn create(&self, record: &ExecutionRecord) -> Result<(), String> {
         self.ensure_layout()?;
         if record.status != ExecutionStatus::Created {
@@ -227,7 +274,8 @@ fn is_legal_transition(from: ExecutionStatus, to: ExecutionStatus) -> bool {
                 AwaitingApproval,
                 Approved | Rejected | AwaitingVerification | Cancelled
             )
-            | (Approved, AwaitingVerification | Rejected)
+            | (Approved, AwaitingVerification | Rejected | Cancelled)
+            | (Failed, Cancelled)
             | (Rejected, AwaitingVerification | Cancelled)
     )
 }

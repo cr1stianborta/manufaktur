@@ -8,15 +8,15 @@ The beta keeps the current product boundary: Beads remains the work graph; Manuf
 
 The current repository is a single-machine Rust CLI prototype. It already supports Beads v1.4.0, a configurable child-process agent, Linux namespace isolation, durable execution records, resume, artifact-digest verification and approval, and explicit Beads closure. Its sandbox is prototype-grade. Its local state and filesystem worktrees do not yet provide shared multi-user coordination.
 
-## Status at `b1aa142` (2026-12-13)
+## Status (2026-12-13)
 
-**Not ready for a beta.** The single-operator happy path works. Shared use and recovery do not.
+**Not ready for a beta.** The single-operator loop and its recovery work. Audit, model access and release engineering do not.
 
 | Milestone | State |
 |---|---|
 | 0. Beta contract | Partial: execution placement, state ownership, GitHub access and OS release are open; no written threat model |
-| 1. Single-user loop | Partial: see the defects below; no CI |
-| 2. Team coordination | Not started |
+| 1. Single-user loop | Partial: no CI |
+| 2. Team coordination | Partial: exclusive claims on one host and state directory only |
 | 3. Isolated executions | Partial: write and network isolation only |
 | 4. Verification and approval | Partial: artifact binding works; audit trail has gaps |
 | 5. Operate the beta | Not started |
@@ -27,9 +27,9 @@ Each is stated as the invariant the beta needs.
 
 | # | Invariant | Today |
 |---|---|---|
-| 1 | One ready item starts at most one execution | Two simultaneous `run` calls both started in 3 of 5 trials |
-| 2 | No agent outlives its operator process | Sending `SIGTERM` or `SIGKILL` to `manufaktur` left the agent running |
-| 3 | Every claimed item can be retried or released | After a failed verification the item stays claimed and no command recovers it |
+| 1 | One ready item starts at most one execution | Fixed: a lock around "check ready, then claim". Claims made with `bd` directly are not covered |
+| 2 | No agent outlives its operator process | Fixed: the sandbox is killed when its `manufaktur` process ends |
+| 3 | Every claimed item can be retried or released | Fixed: `release` cancels an execution and reopens its item |
 | 4 | The log states only what happened | Approval is logged as `human approved` whoever ran it; reviewer is `$USER`; closure is not journalled |
 | 5 | An accepted commit traces to its issue, patch and verifier | No verifier hash is recorded; commit linking is left to the operator |
 | 6 | An agent can reach a model and nothing else | No model broker exists, so no real agent can run |
@@ -45,7 +45,7 @@ A relay rehearsal of the eight-task scenario passed: agents wrote each change ou
 
 **Objections:** the plan asks for application sign-in and service-side access checks. Anyone with a shell as the service account can edit records. Moving to a service later is rework.
 
-**Answer (proposal):** yes, for a trusted team. Run one unprivileged service account on one VM, with agents and verifiers on that VM. Keep state in the current files and embedded Beads, and make blocker 1 an exclusive lock around "check ready, then claim". `dev@root` would then mean access to that account, not an application login. This defers the service, shared-state store and worker VMs. It does not give tamper-evident audit, so participants must be told that.
+**Answer (proposal):** yes, for a trusted team. Run one unprivileged service account on one VM, with agents and verifiers on that VM. Keep state in the current files and embedded Beads, and rely on the lock around "check ready, then claim" (blocker 1). `dev@root` would then mean access to that account, not an application login. This defers the service, shared-state store and worker VMs. It does not give tamper-evident audit, so participants must be told that.
 
 ## Confirmed decisions and open questions
 
@@ -67,7 +67,7 @@ Do not build multiple deployment modes, multiple identity providers, or general-
 
 **Deliver:** repeatable automated tests for init, dependency gating, claim, run, verify, approval, close, tamper invalidation, and interrupted-run recovery. Add tests for Beads CLI/version incompatibility, invalid agent commands, timeout, failed verification, and persistence across process restart. Make execution transitions and failure reasons easy to inspect. Add safe handling for stale work claims and cleanup of abandoned worktrees.
 
-**Progress:** `scripts/test-e2e.sh` covers dependency gating, run-ready selection, verification, approval, explicit closure, tamper rejection, interruption/resume, unsupported Beads versions, invalid agent commands, failed verification, and timeouts. It also covers patch capture and sandbox write isolation. CI integration, concurrent claims, operator termination and recovery after failed verification remain open.
+**Progress:** `scripts/test-e2e.sh` covers dependency gating, run-ready selection, verification, approval, explicit closure, tamper rejection, interruption/resume, unsupported Beads versions, invalid agent commands, failed verification, and timeouts. It also covers patch capture and sandbox write isolation. It also covers exclusive claims, operator termination and release. CI integration remains open.
 
 **Exit gate:** CI runs formatting, build, unit tests, and an isolated Beads end-to-end suite. A failed or interrupted operation leaves a recoverable record and never silently marks work complete. Approval and closure continue to be rejected if the artifact digest changes.
 

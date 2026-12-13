@@ -89,6 +89,19 @@ impl BeadsClient {
         Ok(())
     }
 
+    /// Gives up a claim: the item becomes open and unassigned.
+    pub fn reopen(&self, id: &str) -> Result<(), String> {
+        self.run([
+            OsStr::new("update"),
+            OsStr::new(id),
+            OsStr::new("--status"),
+            OsStr::new("open"),
+            OsStr::new("--assignee"),
+            OsStr::new(""),
+        ])?;
+        Ok(())
+    }
+
     pub fn create(&self, title: &str, description: &str) -> Result<String, String> {
         self.version()?;
         let output = Command::new(&self.program)

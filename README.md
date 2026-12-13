@@ -12,9 +12,10 @@ The agent interface is a child process. A fake agent is used for deterministic t
 
 ## Prerequisites
 
-- Rust toolchain (edition 2024).
+- Rust toolchain 1.89 or newer.
 - Beads CLI **v1.4.0** (`bd`). The adapter is pinned and tested against this release; verify changes before upgrading it.
 - Git, `sha256sum`, Bash, and Python 3.
+- `setpriv` (util-linux) and `env --default-signal` (coreutils 8.31 or newer).
 - Linux `unshare` with unprivileged user, mount, PID, and network namespaces enabled.
 
 Beads v1.4.0 uses embedded Dolt storage by default. Install Beads from its official release and verify the release checksum; then initialize state in a persistent control directory:
@@ -70,7 +71,13 @@ cargo run -- close --state-dir "$HOME/.local/state/manufaktur" \
   --execution <execution-id> --reason "verified and approved"
 ```
 
-The CLI supports initialization, ready-item inspection and selection, task creation and dependencies, execution, resume, verification, approval, status, and explicit Beads closure. Consult `cargo run -- --help` and each subcommand's `--help` for flags. Agent arguments are passed as argv elements, not interpolated through a shell. The `{prompt}`, `{workdir}`, `{task_id}`, and `{execution_id}` placeholders are expanded by the runtime; task details are also supplied through `MANUFAKTUR_TASK_PROMPT` and `MANUFAKTUR_TASK_ID`.
+The CLI supports initialization, ready-item inspection and selection, task creation and dependencies, execution, resume, verification, approval, status, release, and explicit Beads closure. Consult `cargo run -- --help` and each subcommand's `--help` for flags. Agent arguments are passed as argv elements, not interpolated through a shell. The `{prompt}`, `{workdir}`, `{task_id}`, and `{execution_id}` placeholders are expanded by the runtime; task details are also supplied through `MANUFAKTUR_TASK_PROMPT` and `MANUFAKTUR_TASK_ID`.
+
+## Recovery
+
+One ready item starts at most one execution per state directory. The sandboxed program is killed when the `manufaktur` process that started it ends, however it ends.
+
+A failed, interrupted, or unwanted execution keeps its Beads item claimed. `release --execution <id>` cancels it and makes the item ready again; its logs and checkout are kept. Release is refused while the execution is in use, when a newer execution holds the item, and when the item is closed. To continue an interrupted execution instead, use `resume`.
 
 ## Prototype sandbox boundary
 

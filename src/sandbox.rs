@@ -3,6 +3,24 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+/// Runs outside the sandbox, where the sandboxed program cannot signal it.
+/// It is told when the operator process dies and then kills the sandbox.
+const SUPERVISOR_SCRIPT: &str = r#"
+operator="$1"; shift
+job= stopped=
+stop() { stopped=1; [ -z "$job" ] || kill -KILL "$job" 2>/dev/null; }
+trap stop HUP INT QUIT TERM
+# The operator may have died before the death signal was armed.
+[ "$PPID" = "$operator" ] || exit 1
+"$@" </dev/null &
+job=$!
+[ -z "$stopped" ] || kill -KILL "$job" 2>/dev/null
+while :; do
+  wait "$job"; status=$?
+  kill -0 "$job" 2>/dev/null || exit "$status"
+done
+"#;
+
 const SANDBOX_SCRIPT: &str = r#"
 set -eu
 time_limit="$1"
@@ -54,8 +72,13 @@ export TMPDIR=/tmp
 export PATH=/usr/local/bin:/usr/bin:/bin
 # Whoever built these mounts can also undo them. A nested user namespace locks
 # them, so the program cannot make anything writable or uncover hidden paths.
-exec unshare --user --map-root-user --mount --net -- \
-  timeout --signal=TERM --kill-after=5s "${time_limit}s" "$program" "$@"
+# `timeout` stays PID 1: the program cannot stop or kill it, and it must not
+# change user namespace itself, which would clear the signal that ends the
+# sandbox together with its parent. The supervisor starts us in the background,
+# so SIGINT and SIGQUIT are restored for the program.
+exec timeout --signal=TERM --kill-after=5s "${time_limit}s" \
+  unshare --user --map-root-user --mount --net -- \
+  env --default-signal=INT,QUIT "$program" "$@"
 "#;
 
 pub struct SandboxOutcome {
@@ -100,8 +123,19 @@ impl SandboxRunner {
         let stderr = File::create(stderr_path)
             .map_err(|e| format!("cannot create {}: {e}", stderr_path.display()))?;
 
-        let mut command = Command::new("unshare");
+        let mut command = Command::new("setpriv");
         command
+            .args([
+                "--pdeathsig",
+                "TERM",
+                "--",
+                "/bin/sh",
+                "-c",
+                SUPERVISOR_SCRIPT,
+                "supervisor",
+            ])
+            .arg(std::process::id().to_string())
+            .arg("unshare")
             .args([
                 "--user",
                 "--map-root-user",
