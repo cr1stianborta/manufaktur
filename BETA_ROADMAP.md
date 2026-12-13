@@ -10,7 +10,7 @@ The current repository is a single-machine Rust CLI prototype. It already suppor
 
 ## Status (2026-12-13)
 
-**Not ready for a beta.** The single-operator loop and its recovery work. Audit, model access and release engineering do not.
+**Not ready for a beta.** The single-operator loop, its recovery and its commit trail work. Model access and release engineering do not.
 
 | Milestone | State |
 |---|---|
@@ -18,7 +18,7 @@ The current repository is a single-machine Rust CLI prototype. It already suppor
 | 1. Single-user loop | Partial: no CI |
 | 2. Team coordination | Partial: exclusive claims on one host and state directory only |
 | 3. Isolated executions | Partial: write and network isolation only |
-| 4. Verification and approval | Partial: artifact binding works; audit trail has gaps |
+| 4. Verification and approval | Partial: reviewer names are not authenticated and records are not tamper-evident |
 | 5. Operate the beta | Not started |
 
 ### Release blockers, in order
@@ -30,8 +30,8 @@ Each is stated as the invariant the beta needs.
 | 1 | One ready item starts at most one execution | Fixed: a lock around "check ready, then claim". Claims made with `bd` directly are not covered |
 | 2 | No agent outlives its operator process | Fixed: the sandbox is killed when its `manufaktur` process ends |
 | 3 | Every claimed item can be retried or released | Fixed: `release` cancels an execution and reopens its item |
-| 4 | The log states only what happened | Approval is logged as `human approved` whoever ran it; reviewer is `$USER`; closure is not journalled |
-| 5 | An accepted commit traces to its issue, patch and verifier | No verifier hash is recorded; commit linking is left to the operator |
+| 4 | The log states only what happened | Fixed: approval names the declared reviewer and closure is journalled. Names are not authenticated |
+| 5 | An accepted commit traces to its issue, patch and verifier | Fixed for commits made by `apply`: trailers name issue, execution, patch, verifier files and approver |
 | 6 | An agent can reach a model and nothing else | No model broker exists, so no real agent can run |
 | 7 | The gates run on every change | No CI; nothing has been tested on Rocky Linux |
 

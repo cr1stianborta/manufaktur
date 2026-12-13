@@ -65,13 +65,22 @@ cargo run -- run-ready --repo . --state-dir "$HOME/.local/state/manufaktur" \
 cargo run -- verify --state-dir "$HOME/.local/state/manufaktur" \
   --execution <execution-id> --command ./run-tests.sh
 cargo run -- approve --state-dir "$HOME/.local/state/manufaktur" \
+  --execution <execution-id> --reviewer "<your name>"
+# Commit the approved patch on the checked-out branch
+cargo run -- apply --state-dir "$HOME/.local/state/manufaktur" \
   --execution <execution-id>
 # Close the Beads item only after explicit approval
 cargo run -- close --state-dir "$HOME/.local/state/manufaktur" \
   --execution <execution-id> --reason "verified and approved"
 ```
 
-The CLI supports initialization, ready-item inspection and selection, task creation and dependencies, execution, resume, verification, approval, status, release, and explicit Beads closure. Consult `cargo run -- --help` and each subcommand's `--help` for flags. Agent arguments are passed as argv elements, not interpolated through a shell. The `{prompt}`, `{workdir}`, `{task_id}`, and `{execution_id}` placeholders are expanded by the runtime; task details are also supplied through `MANUFAKTUR_TASK_PROMPT` and `MANUFAKTUR_TASK_ID`.
+The CLI supports initialization, ready-item inspection and selection, task creation and dependencies, execution, resume, verification, approval, apply, status, release, and explicit Beads closure. Consult `cargo run -- --help` and each subcommand's `--help` for flags. Agent arguments are passed as argv elements, not interpolated through a shell. The `{prompt}`, `{workdir}`, `{task_id}`, and `{execution_id}` placeholders are expanded by the runtime; task details are also supplied through `MANUFAKTUR_TASK_PROMPT` and `MANUFAKTUR_TASK_ID`.
+
+## Audit trail
+
+The journal records each approval with the declared reviewer and each closure. The reviewer name is not authenticated, and the records are plain files that anyone with write access to the state directory can change.
+
+Verification records the SHA-256 of the command and of each argument that names a file; files those load are not covered. `apply` commits the approved patch with `Work-Item`, `Execution`, `Patch-SHA256`, `Verified-With` and `Approved-By` trailers. It refuses if the branch has moved since the run started, so parallel runs from one commit must be applied one at a time and the others rerun. A change committed by other means carries none of this.
 
 ## Recovery
 

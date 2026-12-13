@@ -1,8 +1,8 @@
 use crate::beads::{BeadsClient, WorkItem};
 use crate::sandbox::{SandboxRunner, expand_agent_args};
 use crate::state::{
-    ApprovalDecision, ExecutionRecord, ExecutionStatus, ExecutionStore, VerificationEvidence,
-    now_ms,
+    ApprovalDecision, Closure, ExecutionRecord, ExecutionStatus, ExecutionStore, FileDigest,
+    VerificationEvidence, now_ms,
 };
 use std::fs::{self, File};
 use std::io::Write;
@@ -146,6 +146,8 @@ impl Runtime {
             artifact_path: None,
             verification: None,
             approval: None,
+            applied_commit: None,
+            closure: None,
             created_at_ms: now,
             updated_at_ms: now,
         };
@@ -242,6 +244,7 @@ impl Runtime {
     ) -> Result<ExecutionRecord, String> {
         let _execution = self.store.lock_execution(id)?;
         let mut record = self.store.load(id)?;
+        refuse_if_final(&record)?;
         if !matches!(
             record.status,
             ExecutionStatus::AwaitingVerification
@@ -301,6 +304,7 @@ impl Runtime {
         let checked = self
             .prepare_checkout(&record, &checkout, &before)
             .and_then(|_| {
+                let files = verifier_files(&checkout, command, args)?;
                 let outcome = self.sandbox.execute(
                     &checkout,
                     command,
@@ -311,10 +315,10 @@ impl Runtime {
                     &stdout,
                     &stderr,
                 )?;
-                Ok((outcome, self.checkout_digest(&record, &checkout)?))
+                Ok((outcome, files, self.checkout_digest(&record, &checkout)?))
             });
         remove_checkout(&self.repo, &checkout);
-        let (outcome, after) = checked?;
+        let (outcome, files, after) = checked?;
         if after != before {
             record.verification = None;
             record.approval = None;
@@ -336,6 +340,7 @@ impl Runtime {
             stdout_path: stdout,
             stderr_path: stderr,
             timestamp_ms: now_ms(),
+            files,
         });
         if outcome.success() {
             self.store.transition(
@@ -353,7 +358,17 @@ impl Runtime {
         Ok(record)
     }
 
-    pub fn approve(&self, id: &str, scope: &str) -> Result<ExecutionRecord, String> {
+    /// `reviewer` is what the caller declares; it is not authenticated.
+    pub fn approve(
+        &self,
+        id: &str,
+        reviewer: &str,
+        scope: &str,
+    ) -> Result<ExecutionRecord, String> {
+        let reviewer = reviewer.trim();
+        if reviewer.is_empty() || reviewer.chars().any(char::is_control) {
+            return Err("reviewer must be a non-empty name on one line".to_owned());
+        }
         let _execution = self.store.lock_execution(id)?;
         let mut record = self.store.load(id)?;
         if record.status != ExecutionStatus::Verified {
@@ -384,17 +399,16 @@ impl Runtime {
                     .to_owned(),
             );
         }
-        let reviewer = std::env::var("USER").unwrap_or_else(|_| "unknown".to_owned());
         record.approval = Some(ApprovalDecision {
             artifact_digest: digest,
-            reviewer,
+            reviewer: reviewer.to_owned(),
             scope: scope.to_owned(),
             timestamp_ms: now_ms(),
         });
         self.store.transition(
             &mut record,
             ExecutionStatus::Approved,
-            "human approved exact artifact version",
+            &format!("approved by {reviewer}; scope: {scope}"),
         )?;
         Ok(record)
     }
@@ -402,6 +416,9 @@ impl Runtime {
     pub fn close_work_item(&self, id: &str, reason: &str) -> Result<(), String> {
         let _execution = self.store.lock_execution(id)?;
         let mut record = self.store.load(id)?;
+        if record.closure.is_some() {
+            return Err(format!("execution {id} has already closed its Beads item"));
+        }
         if record.status != ExecutionStatus::Approved {
             return Err(format!(
                 "explicit Beads closure requires Approved execution; current state is {}",
@@ -426,7 +443,88 @@ impl Runtime {
                     .to_owned(),
             );
         }
-        self.beads.close(&record.work_item.id, reason)
+        self.beads.close(&record.work_item.id, reason)?;
+        record.closure = Some(Closure {
+            reason: reason.to_owned(),
+            timestamp_ms: now_ms(),
+        });
+        let commit = match &record.applied_commit {
+            Some(commit) => format!("applied as {commit}"),
+            None => "not applied by manufaktur".to_owned(),
+        };
+        record.updated_at_ms = now_ms();
+        self.store
+            .save(&record, &format!("Beads item closed: {reason} ({commit})"))
+    }
+
+    /// Commits the approved patch on top of the commit it was verified against,
+    /// and fast-forwards the checked-out branch to it. The message names the
+    /// work item, execution, patch, verifier files and approver.
+    pub fn apply(&self, id: &str) -> Result<ExecutionRecord, String> {
+        let _execution = self.store.lock_execution(id)?;
+        // Also serialises writes to the branch within this state directory.
+        let _claims = self.store.lock_claims()?;
+        let mut record = self.store.load(id)?;
+        refuse_if_final(&record)?;
+        if record.status != ExecutionStatus::Approved {
+            return Err(format!(
+                "apply requires Approved state; current state is {}",
+                record.status
+            ));
+        }
+        let (Some(approval), Some(verification), Some(patch)) = (
+            &record.approval,
+            &record.verification,
+            &record.artifact_path,
+        ) else {
+            return Err("execution lacks approval, verification or patch".to_owned());
+        };
+        let digest = sha256(patch)?;
+        if digest != approval.artifact_digest || digest != verification.artifact_digest {
+            return Err("saved patch is not the approved artifact".to_owned());
+        }
+        if fs::metadata(patch).map_err(|e| e.to_string())?.len() == 0 {
+            return Err("the approved patch is empty; there is nothing to apply".to_owned());
+        }
+        let base = base_commit(&record)?;
+        if git_line(&record.repo, &["rev-parse", "HEAD"])? != base {
+            return Err(format!(
+                "the branch has moved since this run started from {base}; release it and run again"
+            ));
+        }
+        let index = patch.with_extension("apply-index");
+        let _ = fs::remove_file(&index);
+        let git = |args: &[&std::ffi::OsStr]| {
+            run_git(
+                Command::new("git")
+                    .arg("-C")
+                    .arg(&record.repo)
+                    .args(args)
+                    .env("GIT_INDEX_FILE", &index),
+            )
+        };
+        git(&["read-tree".as_ref(), base.as_ref()])?;
+        git(&[
+            "apply".as_ref(),
+            "--cached".as_ref(),
+            "--whitespace=nowarn".as_ref(),
+            patch.as_os_str(),
+        ])?;
+        let tree = String::from_utf8_lossy(&git(&["write-tree".as_ref()])?)
+            .trim()
+            .to_owned();
+        let _ = fs::remove_file(&index);
+        let message = commit_message(&record, approval, verification);
+        let commit = git_line(
+            &record.repo,
+            &["commit-tree", &tree, "-p", &base, "-m", &message],
+        )?;
+        // Refuses if the branch moved meanwhile or local changes are in the way.
+        git_line(&record.repo, &["merge", "--ff-only", "--quiet", &commit])?;
+        record.applied_commit = Some(commit.clone());
+        record.updated_at_ms = now_ms();
+        self.store.save(&record, &format!("applied as {commit}"))?;
+        Ok(record)
     }
 
     /// Gives up an execution and makes its Beads item ready again.
@@ -436,6 +534,18 @@ impl Runtime {
         let mut record = self.store.load(id)?;
         if record.status == ExecutionStatus::Cancelled {
             return Err(format!("execution {id} is already released"));
+        }
+        if let Some(commit) = &record.applied_commit {
+            let on_branch = git_line(
+                &record.repo,
+                &["merge-base", "--is-ancestor", commit, "HEAD"],
+            )
+            .is_ok();
+            if on_branch {
+                return Err(format!(
+                    "change is on the branch as {commit}; close the item instead"
+                ));
+            }
         }
         // Reopening on behalf of an old execution would free an item that a
         // newer one holds.
@@ -571,6 +681,79 @@ impl Runtime {
         }
         Ok(())
     }
+}
+
+/// An applied or closed execution is history: its evidence must not change.
+fn refuse_if_final(record: &ExecutionRecord) -> Result<(), String> {
+    if record.applied_commit.is_some() || record.closure.is_some() {
+        return Err(format!(
+            "execution {} is already applied or closed",
+            record.execution_id
+        ));
+    }
+    Ok(())
+}
+
+/// Digests of the command and of each argument that names a file the sandbox can
+/// see.
+fn verifier_files(
+    checkout: &Path,
+    command: &str,
+    args: &[String],
+) -> Result<Vec<FileDigest>, String> {
+    let mut files = Vec::new();
+    let program = if command.contains('/') {
+        Some(checkout.join(command))
+    } else {
+        // The sandbox's PATH.
+        ["/usr/local/bin", "/usr/bin", "/bin"]
+            .iter()
+            .map(|dir| Path::new(dir).join(command))
+            .find(|path| path.is_file())
+    };
+    let named = std::iter::once((command, program))
+        .chain(args.iter().map(|a| (a.as_str(), Some(checkout.join(a)))));
+    for (name, path) in named {
+        let Some(path) = path else { continue };
+        // The sandbox replaces these directories, so a host file there is not
+        // what the verifier would read.
+        let hidden = Path::new(name).is_absolute()
+            && ["/tmp", "/home", "/root", "/run"]
+                .iter()
+                .any(|dir| Path::new(name).starts_with(dir));
+        if !hidden && path.is_file() {
+            files.push(FileDigest {
+                path: name.to_owned(),
+                sha256: sha256(&path)?,
+            });
+        }
+    }
+    Ok(files)
+}
+
+fn commit_message(
+    record: &ExecutionRecord,
+    approval: &ApprovalDecision,
+    verification: &VerificationEvidence,
+) -> String {
+    // One line per field, so that no value can forge another trailer.
+    let line = |text: &str| text.replace(char::is_control, " ");
+    let mut message = format!(
+        "{}\n\nWork-Item: {}\nExecution: {}\nPatch-SHA256: {}\n",
+        line(&record.work_item.title),
+        line(&record.work_item.id),
+        record.execution_id,
+        approval.artifact_digest,
+    );
+    for file in &verification.files {
+        message.push_str(&format!(
+            "Verified-With: {} sha256:{}\n",
+            line(&file.path),
+            file.sha256
+        ));
+    }
+    message.push_str(&format!("Approved-By: {}", line(&approval.reviewer)));
+    message
 }
 
 fn base_commit(record: &ExecutionRecord) -> Result<String, String> {

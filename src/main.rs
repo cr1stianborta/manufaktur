@@ -127,8 +127,22 @@ enum Commands {
     Approve {
         #[arg(long)]
         execution: String,
+        /// Name of whoever approves. Recorded as declared, not authenticated.
+        #[arg(long)]
+        reviewer: String,
         #[arg(long, default_value = "repository-change")]
         scope: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+        #[arg(long, default_value = "bd")]
+        bd: PathBuf,
+    },
+    /// Commit the approved patch and advance the checked-out branch to it.
+    Apply {
+        #[arg(long)]
+        execution: String,
         #[arg(long)]
         repo: Option<PathBuf>,
         #[arg(long)]
@@ -273,13 +287,29 @@ fn run(cli: Cli) -> Result<(), String> {
                 args,
             },
         ),
+        Commands::Apply {
+            execution,
+            repo,
+            state_dir,
+            bd,
+        } => (repo, state_dir, bd, Action::Apply { execution }),
         Commands::Approve {
             execution,
+            reviewer,
             scope,
             repo,
             state_dir,
             bd,
-        } => (repo, state_dir, bd, Action::Approve { execution, scope }),
+        } => (
+            repo,
+            state_dir,
+            bd,
+            Action::Approve {
+                execution,
+                reviewer,
+                scope,
+            },
+        ),
         Commands::Release {
             execution,
             repo,
@@ -369,8 +399,16 @@ fn run(cli: Cli) -> Result<(), String> {
             let record = runtime.verify(&execution, &command, &args)?;
             print_record(&record)?;
         }
-        Action::Approve { execution, scope } => {
-            let record = runtime.approve(&execution, &scope)?;
+        Action::Apply { execution } => {
+            let record = runtime.apply(&execution)?;
+            print_record(&record)?;
+        }
+        Action::Approve {
+            execution,
+            reviewer,
+            scope,
+        } => {
+            let record = runtime.approve(&execution, &reviewer, &scope)?;
             print_record(&record)?;
         }
         Action::Release { execution } => {
@@ -450,8 +488,12 @@ enum Action {
         command: String,
         args: Vec<String>,
     },
+    Apply {
+        execution: String,
+    },
     Approve {
         execution: String,
+        reviewer: String,
         scope: String,
     },
     Release {

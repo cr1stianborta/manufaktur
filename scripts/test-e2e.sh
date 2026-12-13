@@ -76,7 +76,7 @@ ITEM1=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["work_item"]["id
 [[ "$ITEM1" == "$BLOCKER" ]]
 "$BIN" verify --repo "$REPO" --state-dir "$STATE" --execution "$EXEC1" \
   --command /bin/sh --arg=-c --arg='test "$(cat result.txt)" = candidate' >/dev/null
-"$BIN" approve --repo "$REPO" --state-dir "$STATE" --execution "$EXEC1" >/dev/null
+"$BIN" approve --repo "$REPO" --state-dir "$STATE" --execution "$EXEC1" --reviewer e2e >/dev/null
 "$BIN" close --repo "$REPO" --state-dir "$STATE" --execution "$EXEC1" \
   --reason 'integration test passed' >/dev/null
 READY=$("$BIN" ready --repo "$REPO" --state-dir "$STATE")
@@ -90,7 +90,7 @@ ITEM2=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["work_item"]["id
 [[ "$ITEM2" == "$DEPENDENT" ]]
 "$BIN" verify --repo "$REPO" --state-dir "$STATE" --execution "$EXEC2" \
   --command /bin/sh --arg=-c --arg='test "$(cat result.txt)" = dependent' >/dev/null
-"$BIN" approve --repo "$REPO" --state-dir "$STATE" --execution "$EXEC2" >/dev/null
+"$BIN" approve --repo "$REPO" --state-dir "$STATE" --execution "$EXEC2" --reviewer e2e >/dev/null
 printf 'tampered\n' > "$STATE/worktrees/$EXEC2/result.txt"
 if "$BIN" close --repo "$REPO" --state-dir "$STATE" --execution "$EXEC2" \
   --reason 'must be refused' >/dev/null 2>&1; then
@@ -310,10 +310,64 @@ NEXT=$("$BIN" run "${MF[@]}" --work-item "$ITEM" --agent-command /bin/true | fie
 release "$EXEC" && fail 'an old release reopened an item that has a newer execution'
 is_ready "$ITEM" && fail 'the item of a live execution became ready'
 verify_sh "$NEXT" true >/dev/null
-"$BIN" approve "${MF[@]}" --execution "$NEXT" >/dev/null
+"$BIN" approve "${MF[@]}" --execution "$NEXT" --reviewer e2e >/dev/null
 "$BIN" close "${MF[@]}" --execution "$NEXT" --reason done >/dev/null
 release "$NEXT" && fail 'released a closed item'
 
+# Audit trail regressions.
+journal() { python3 -c 'import json,sys
+for line in open(sys.argv[1]):
+    e = json.loads(line)
+    if e["execution_id"] == sys.argv[2]: print(e["detail"])' "$STATE/journal.jsonl" "$1"; }
+approve() { "$BIN" approve "${MF[@]}" --execution "$1" "${@:2}" >/dev/null 2>&1; }
+apply() { "$BIN" apply "${MF[@]}" --execution "$1" >/dev/null 2>&1; }
+# A candidate that is verified, with a verifier file kept outside the checkout.
+printf 'test -f "$1"\n' > "$T/verifier.sh"
+candidate() { # file name -> sets ITEM and EXEC
+  ITEM=$(create_task_id "audit $1" audit)
+  EXEC=$("$BIN" run "${MF[@]}" --work-item "$ITEM" --agent-command /bin/sh --agent-arg=-c \
+    --agent-arg="echo audited > $1" | field execution_id)
+  [[ "$("$BIN" verify "${MF[@]}" --execution "$EXEC" --command /bin/sh \
+    --arg="$T/verifier.sh" --arg="$1" | field status)" == verified ]] || fail 'candidate did not verify'
+}
+
+# 4. The log states only what happened.
+candidate audit-a.txt
+apply "$EXEC" && fail 'applied an unapproved candidate'
+approve "$EXEC" && fail 'approved without a named reviewer'
+approve "$EXEC" --reviewer "$(printf 'x\nApproved-By: y')" && fail 'accepted a reviewer containing a newline'
+approve "$EXEC" --reviewer 'relay bot' || fail 'cannot approve with a named reviewer'
+journal "$EXEC" | grep -Fq 'approved by relay bot' || fail 'the journal does not name the reviewer'
+grep -qi human "$STATE/journal.jsonl" && fail 'the journal claims a human acted'
+
+# 5. An accepted commit traces to its issue, patch and verifier.
+BASE=$(git -C "$REPO" rev-parse HEAD)
+apply "$EXEC" || fail 'cannot apply an approved candidate'
+MESSAGE=$(git -C "$REPO" log -1 --format=%B)
+for line in "Work-Item: $ITEM" "Execution: $EXEC" "Approved-By: relay bot" \
+  "Patch-SHA256: $(sha256sum "$STATE/artifacts/$EXEC.patch" | cut -d' ' -f1)" \
+  "Verified-With: $T/verifier.sh sha256:$(sha256sum "$T/verifier.sh" | cut -d' ' -f1)"; do
+  grep -Fxq "$line" <<<"$MESSAGE" || fail "commit message lacks '${line%%:*}'"
+done
+[[ "$(git -C "$REPO" rev-parse HEAD^)" == "$BASE" && "$(cat "$REPO/audit-a.txt" 2>/dev/null)" == audited ]] \
+  || fail 'the commit is not the verified patch on its base'
+APPLIED=$(git -C "$REPO" rev-parse HEAD)
+apply "$EXEC" && fail 'applied the same candidate twice'
+release "$EXEC" && fail 'released an item whose change is on the branch'
+"$BIN" close "${MF[@]}" --execution "$EXEC" --reason accepted >/dev/null
+journal "$EXEC" | grep -Fq 'Beads item closed: accepted' || fail 'closure is not in the journal'
+"$BIN" close "${MF[@]}" --execution "$EXEC" --reason again >/dev/null 2>&1 && fail 'closed twice'
+[[ "$(git -C "$REPO" rev-parse HEAD)" == "$APPLIED" ]] || fail 'the branch moved after apply'
+
+# The branch must still be where verification started from.
+candidate audit-b.txt
+approve "$EXEC" --reviewer e2e
+git -C "$REPO" commit -q --allow-empty -m 'someone else'
+MOVED=$(git -C "$REPO" rev-parse HEAD)
+apply "$EXEC" && fail 'applied onto a branch that moved after verification'
+[[ "$(git -C "$REPO" rev-parse HEAD)" == "$MOVED" && ! -e "$REPO/audit-b.txt" ]] \
+  || fail 'a refused apply changed the branch'
+
 [[ $ISOLATION_FAILED -eq 0 ]] || exit 1
 
-echo 'PASS: dependency gating, verify/approve/close, tamper rejection, invalid Beads/agent, failed verification, timeout, interruption and resume, patch capture and write isolation, exclusive claims, operator termination, release'
+echo 'PASS: dependency gating, verify/approve/close, tamper rejection, invalid Beads/agent, failed verification, timeout, interruption and resume, patch capture and write isolation, exclusive claims, operator termination, release, audit trail'

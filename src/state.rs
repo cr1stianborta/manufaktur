@@ -48,6 +48,22 @@ pub struct VerificationEvidence {
     pub stdout_path: PathBuf,
     pub stderr_path: PathBuf,
     pub timestamp_ms: u128,
+    /// The command and argument files as they were when verification started.
+    /// Files they load in turn are not covered.
+    #[serde(default)]
+    pub files: Vec<FileDigest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileDigest {
+    pub path: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Closure {
+    pub reason: String,
+    pub timestamp_ms: u128,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +92,11 @@ pub struct ExecutionRecord {
     pub artifact_path: Option<PathBuf>,
     pub verification: Option<VerificationEvidence>,
     pub approval: Option<ApprovalDecision>,
+    /// Commit made by `apply`.
+    #[serde(default)]
+    pub applied_commit: Option<String>,
+    #[serde(default)]
+    pub closure: Option<Closure>,
     pub created_at_ms: u128,
     pub updated_at_ms: u128,
 }
@@ -322,6 +343,8 @@ mod tests {
             artifact_path: None,
             verification: None,
             approval: None,
+            applied_commit: None,
+            closure: None,
             created_at_ms: now,
             updated_at_ms: now,
         }
