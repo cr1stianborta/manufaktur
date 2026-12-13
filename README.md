@@ -50,7 +50,7 @@ git log -1                    # the commit names the task, patch, verifier and a
 
 Read the patch before approving: it is at `<state-dir>/artifacts/<execution_id>.patch`.
 
-**Run `apply` before `close`.** `close` does not check this yet, and closing releases dependent tasks even if the change never reached the branch.
+Closing releases dependent tasks, so `close` requires the applied commit to be on the current branch. To close a task whose change you do not want there, or that you committed yourself, pass `--without-apply`.
 
 ## Commands
 
@@ -64,7 +64,7 @@ Read the patch before approving: it is at `<state-dir>/artifacts/<execution_id>.
 | `verify` | Run your check against a fresh checkout with the patch applied |
 | `approve` | Approve the verified patch under a reviewer name |
 | `apply` | Commit the approved patch and fast-forward the current branch |
-| `close` | Close the Beads task |
+| `close` | Close the Beads task once its change is on the branch |
 | `resume` | Restart an interrupted run in its existing checkout |
 | `release` | Cancel a run and make its task ready again |
 

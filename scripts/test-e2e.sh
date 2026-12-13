@@ -77,6 +77,17 @@ ITEM1=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["work_item"]["id
 "$BIN" verify --repo "$REPO" --state-dir "$STATE" --execution "$EXEC1" \
   --command /bin/sh --arg=-c --arg='test "$(cat result.txt)" = candidate' >/dev/null
 "$BIN" approve --repo "$REPO" --state-dir "$STATE" --execution "$EXEC1" --reviewer e2e >/dev/null
+if "$BIN" close --repo "$REPO" --state-dir "$STATE" --execution "$EXEC1" \
+  --reason 'must be refused' >/dev/null 2>&1; then
+  echo 'closed an item whose change never reached the branch' >&2
+  exit 1
+fi
+if grep -Fq "$DEPENDENT" <<<"$("$BIN" ready --repo "$REPO" --state-dir "$STATE")"; then
+  echo 'a refused close released the dependent item' >&2
+  exit 1
+fi
+"$BIN" apply --repo "$REPO" --state-dir "$STATE" --execution "$EXEC1" >/dev/null
+[[ "$(git -C "$REPO" show HEAD:result.txt)" == candidate ]]
 "$BIN" close --repo "$REPO" --state-dir "$STATE" --execution "$EXEC1" \
   --reason 'integration test passed' >/dev/null
 READY=$("$BIN" ready --repo "$REPO" --state-dir "$STATE")
@@ -93,7 +104,7 @@ ITEM2=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["work_item"]["id
 "$BIN" approve --repo "$REPO" --state-dir "$STATE" --execution "$EXEC2" --reviewer e2e >/dev/null
 printf 'tampered\n' > "$STATE/worktrees/$EXEC2/result.txt"
 if "$BIN" close --repo "$REPO" --state-dir "$STATE" --execution "$EXEC2" \
-  --reason 'must be refused' >/dev/null 2>&1; then
+  --without-apply --reason 'must be refused' >/dev/null 2>&1; then
   echo 'tampered artifact was incorrectly closed' >&2
   exit 1
 fi
@@ -311,7 +322,9 @@ release "$EXEC" && fail 'an old release reopened an item that has a newer execut
 is_ready "$ITEM" && fail 'the item of a live execution became ready'
 verify_sh "$NEXT" true >/dev/null
 "$BIN" approve "${MF[@]}" --execution "$NEXT" --reviewer e2e >/dev/null
-"$BIN" close "${MF[@]}" --execution "$NEXT" --reason done >/dev/null
+"$BIN" close "${MF[@]}" --execution "$NEXT" --without-apply --reason done >/dev/null
+journal_closed=$(grep -F "$NEXT" "$STATE/journal.jsonl" | grep -c 'without the change on the branch') || true
+[[ "$journal_closed" == 1 ]] || fail 'the journal does not say the item closed without its change'
 release "$NEXT" && fail 'released a closed item'
 
 # Audit trail regressions.
@@ -353,6 +366,10 @@ done
   || fail 'the commit is not the verified patch on its base'
 APPLIED=$(git -C "$REPO" rev-parse HEAD)
 apply "$EXEC" && fail 'applied the same candidate twice'
+git -C "$REPO" reset -q --hard "$BASE"
+"$BIN" close "${MF[@]}" --execution "$EXEC" --reason accepted >/dev/null 2>&1 \
+  && fail 'closed an item whose commit left the branch'
+git -C "$REPO" reset -q --hard "$APPLIED"
 release "$EXEC" && fail 'released an item whose change is on the branch'
 "$BIN" close "${MF[@]}" --execution "$EXEC" --reason accepted >/dev/null
 journal "$EXEC" | grep -Fq 'Beads item closed: accepted' || fail 'closure is not in the journal'

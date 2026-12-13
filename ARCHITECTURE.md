@@ -14,9 +14,10 @@ The design is these rules. `scripts/test-e2e.sh` covers them, except the per-exe
 | An agent writes only its checkout | Read-only mounts it cannot undo |
 | The patch is everything the agent changed, relative to the start commit | Diff computed without the checkout's Git metadata |
 | What is verified is what can be applied | Verification in a fresh checkout of start commit plus patch |
+| A task closes only with its change on the branch, unless the operator passes `--without-apply` | An ancestry check at `close` |
 | Approval is for one exact patch | SHA-256 digest, checked again at `approve`, `apply` and `close` |
 
-The claim lock covers one state directory. Claims made with `bd` directly bypass it.
+The claim lock covers one state directory. Claims and closures made with `bd` directly bypass these rules. The ancestry check happens at `close`; resetting or switching the branch afterwards is not detected.
 
 ## Components
 

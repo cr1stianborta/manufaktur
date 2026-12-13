@@ -413,7 +413,14 @@ impl Runtime {
         Ok(record)
     }
 
-    pub fn close_work_item(&self, id: &str, reason: &str) -> Result<(), String> {
+    /// Closing releases dependent items, so the change has to be on the branch
+    /// unless the operator says otherwise.
+    pub fn close_work_item(
+        &self,
+        id: &str,
+        reason: &str,
+        without_apply: bool,
+    ) -> Result<(), String> {
         let _execution = self.store.lock_execution(id)?;
         let mut record = self.store.load(id)?;
         if record.closure.is_some() {
@@ -443,14 +450,28 @@ impl Runtime {
                     .to_owned(),
             );
         }
+        let on_branch = record.applied_commit.clone().filter(|commit| {
+            git_line(
+                &record.repo,
+                &["merge-base", "--is-ancestor", commit, "HEAD"],
+            )
+            .is_ok()
+        });
+        if on_branch.is_none() && !without_apply {
+            return Err(
+                "the change is not on the current branch; run apply first, or pass \
+                 --without-apply to close anyway and release dependent items"
+                    .to_owned(),
+            );
+        }
         self.beads.close(&record.work_item.id, reason)?;
         record.closure = Some(Closure {
             reason: reason.to_owned(),
             timestamp_ms: now_ms(),
         });
-        let commit = match &record.applied_commit {
+        let commit = match on_branch {
             Some(commit) => format!("applied as {commit}"),
-            None => "not applied by manufaktur".to_owned(),
+            None => "closed without the change on the branch".to_owned(),
         };
         record.updated_at_ms = now_ms();
         self.store

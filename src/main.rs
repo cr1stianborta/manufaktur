@@ -178,6 +178,9 @@ enum Commands {
         execution: String,
         #[arg(long)]
         reason: String,
+        /// Close although the change is not on the branch. Dependent items are released.
+        #[arg(long)]
+        without_apply: bool,
         #[arg(long)]
         repo: Option<PathBuf>,
         #[arg(long)]
@@ -325,10 +328,20 @@ fn run(cli: Cli) -> Result<(), String> {
         Commands::Close {
             execution,
             reason,
+            without_apply,
             repo,
             state_dir,
             bd,
-        } => (repo, state_dir, bd, Action::Close { execution, reason }),
+        } => (
+            repo,
+            state_dir,
+            bd,
+            Action::Close {
+                execution,
+                reason,
+                without_apply,
+            },
+        ),
     };
     let repo =
         absolute_path(repo_arg.unwrap_or(std::env::current_dir().map_err(|e| e.to_string())?))?;
@@ -419,8 +432,12 @@ fn run(cli: Cli) -> Result<(), String> {
             let record = runtime.status(&execution)?;
             print_record(&record)?;
         }
-        Action::Close { execution, reason } => {
-            runtime.close_work_item(&execution, &reason)?;
+        Action::Close {
+            execution,
+            reason,
+            without_apply,
+        } => {
+            runtime.close_work_item(&execution, &reason, without_apply)?;
             println!("Closed the associated Beads item for execution {execution}.");
         }
     }
@@ -505,5 +522,6 @@ enum Action {
     Close {
         execution: String,
         reason: String,
+        without_apply: bool,
     },
 }
