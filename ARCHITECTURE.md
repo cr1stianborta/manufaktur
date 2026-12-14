@@ -4,7 +4,7 @@ One process per command, one host, files on disk. There is no server or daemon.
 
 ## Invariants
 
-The design is these rules. `scripts/test-e2e.sh` covers them, except the per-execution lock, which has no direct test.
+The design is these rules. The scenarios in `tests/e2e/` cover them, except the per-execution lock, which has no direct test.
 
 | Rule | Enforced by |
 |---|---|
@@ -23,11 +23,20 @@ The claim lock covers one state directory. Claims and closures made with `bd` di
 ## Components
 
 ```text
-main.rs     command line
-runtime.rs  lifecycle: run, verify, approve, apply, close, release
-state.rs    execution records, journal, locks, legal status changes
-sandbox.rs  supervisor and Linux namespace sandbox
-beads.rs    adapter for the bd CLI
+src/
+  main.rs       runs one command and prints the result
+  cli.rs        command-line arguments
+  runtime/      the lifecycle, one module per stage
+    execute.rs    run, run-ready
+    review.rs     verify, approve, reject
+    deliver.rs    apply, close
+    recover.rs    resume, release
+    artifact.rs   the patch: capture, digest, rebuild a checkout
+  state/        records and legal status changes (record.rs); files, journal, locks (store.rs)
+  sandbox/      launcher (mod.rs) and the two shell scripts it runs
+  beads.rs      adapter for the bd CLI
+  git.rs        wrappers over the git command
+tests/e2e/      one scenario per file, shared setup in lib.sh
 ```
 
 Beads is authoritative for tasks and dependencies. Manufaktur is authoritative for runs, verification and approval. A closed task is not proof that its run was verified.

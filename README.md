@@ -14,10 +14,10 @@ Tasks and their dependencies live in [Beads](https://github.com/gastownhall/bead
 Linux with unprivileged user namespaces, and:
 
 - Rust 1.89 or newer
-- Beads CLI **v1.4.0** (`bd`), from its official release; verify the checksum
+- Beads CLI **v1.4.0** (`bd`); `scripts/install-bd.sh` installs it and checks the checksum
 - `git`, `sha256sum`, `bash`
 - `unshare` and `setpriv` (util-linux), `env` from coreutils 8.31 or newer
-- `python3` for the end-to-end test
+- `python3` for the end-to-end tests
 
 ## Try it
 
@@ -103,12 +103,11 @@ Both are ordinary programs that run in the sandbox, with the checkout as the wor
 ## Testing
 
 ```sh
-cargo fmt -- --check
-cargo test
-cargo build && scripts/test-e2e.sh
+scripts/check.sh          # format, lint, unit tests, end-to-end scenarios
+scripts/check.sh --fast   # without the scenarios
 ```
 
-The end-to-end script needs `bd` v1.4.0 and uses shell agents. It covers the lifecycle, sandbox isolation, concurrent claims, termination, recovery and the audit trail.
+The scenarios need `bd` v1.4.0 (`scripts/install-bd.sh`) and use shell agents. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Security
 

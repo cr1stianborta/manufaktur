@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared setup for the end-to-end scenarios. Source it at the top of each one.
 #
 # Every scenario gets its own Git repository ($REPO) and state directory

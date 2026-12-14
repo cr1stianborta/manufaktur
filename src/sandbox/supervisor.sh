@@ -3,7 +3,7 @@
 # It is told when the operator process dies and then kills the sandbox.
 # Arguments: operator PID, then the sandbox command.
 operator="$1"; shift
-job= stopped=
+job='' stopped=''
 stop() { stopped=1; [ -z "$job" ] || kill -KILL "$job" 2>/dev/null; }
 trap stop HUP INT QUIT TERM
 # The operator may have died before the death signal was armed.

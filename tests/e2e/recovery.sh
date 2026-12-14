@@ -12,7 +12,7 @@ signal.signal(signal.SIGINT, signal.SIG_DFL); os.setsid(); os.execv(sys.argv[1],
     --agent-arg='i=0; while [ $i -lt 150 ]; do echo . >> heartbeat; sleep 0.2; i=$((i+1)); done' >/dev/null 2>&1 &
   OPERATOR=$!
   HEARTBEAT=
-  for attempt in $(seq 100); do
+  for _ in $(seq 100); do
     EXEC=$(executions_of "$ITEM")
     [[ -n $EXEC && -s "$STATE/worktrees/$EXEC/heartbeat" ]] && { HEARTBEAT="$STATE/worktrees/$EXEC/heartbeat"; break; }
     sleep 0.1
@@ -44,7 +44,7 @@ release "$EXEC" && fail 'an old release reopened an item that has a newer execut
 is_ready "$ITEM" && fail 'the item of a live execution became ready'
 verify_sh "$NEXT" true >/dev/null
 mf approve --execution "$NEXT" --reviewer e2e >/dev/null
-mf close --execution "$NEXT" --without-apply --reason done >/dev/null
+mf close --execution "$NEXT" --without-apply --reason 'done' >/dev/null
 journal_closed=$(grep -F "$NEXT" "$STATE/journal.jsonl" | grep -c 'without the change on the branch') || true
 [[ "$journal_closed" == 1 ]] || fail 'the journal does not say the item closed without its change'
 release "$NEXT" && fail 'released a closed item'

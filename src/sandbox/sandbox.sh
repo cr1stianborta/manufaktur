@@ -36,6 +36,9 @@ umount -R /tmp/dev
 for path in /proc/sys /proc/sysrq-trigger; do
   [ ! -e "$path" ] || mount --bind "$path" "$path"
 done
+# mountinfo escapes blanks, so splitting on words is safe, and its escapes are
+# what printf decodes.
+# shellcheck disable=SC2013,SC2059
 for escaped in $(awk '{print $5}' /proc/self/mountinfo); do
   point=$(printf "$(printf '%s' "$escaped" | sed 's/%/%%/g')")
   case "$point" in

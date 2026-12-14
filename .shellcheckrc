@@ -1,0 +1,4 @@
+# The single-quoted strings are scripts for the sandboxed shell.
+disable=SC2016
+source-path=SCRIPTDIR
+external-sources=true
