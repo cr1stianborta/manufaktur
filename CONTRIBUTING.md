@@ -16,6 +16,16 @@ On Ubuntu 24.04 and later the sandbox also needs
 
 See [the source layout](ARCHITECTURE.md#components). Start at `src/main.rs`: each command is one call into `runtime/`.
 
+## CI
+
+CI does not run on its own. Start it for a branch from the Actions tab, or:
+
+```sh
+gh workflow run ci.yml --ref <branch>
+```
+
+It runs `scripts/check.sh` on Ubuntu and in a Rocky 9 container. Run one or the other before merging to `main`.
+
 ## Tests
 
 - `cargo test`: unit tests.

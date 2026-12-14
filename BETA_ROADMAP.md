@@ -21,7 +21,7 @@ An invite-only beta for one small, trusted engineering team: Beads tasks, config
 | A dependent task starts only after its blocker's change is on the branch | Holds at `close`, unless overridden with `--without-apply`; not if `bd` is used directly |
 | A reviewer can reject | Holds: `reject` is final for that run; names are not authenticated |
 | An agent can reach a model and nothing else | **Missing** |
-| The gates run on every change, on the target OS | CI on Ubuntu and on Rocky 9 userland; **not yet on a Rocky kernel with SELinux** |
+| The gates run on every change, on the target OS | CI on Ubuntu and Rocky 9 userland, **started by hand only**; not yet on a Rocky kernel with SELinux |
 | A run cannot exhaust the host | **Missing:** only a time limit |
 | State can be backed up and restored | **Missing** |
 
@@ -33,11 +33,11 @@ Small steps, in order. Each ends with a check that can fail.
 
 ### 1. Guard what exists
 
-- Done: CI runs format, lint, unit tests and the end-to-end scenarios on every push. Requiring it to pass before a merge is a repository setting.
+- Done: CI runs format, lint, unit tests and the end-to-end scenarios when started by hand. Nothing forces a run before a merge.
 - Done: CI runs the checks in a Rocky 9.9 container as an unprivileged user.
 - Run `scripts/check.sh` on the target VM, for its kernel and SELinux. It needs coreutils 8.31, so Rocky 8's stock tools are too old.
 
-**Done when:** a change that breaks an invariant cannot be merged unnoticed, and the suite passes on the target VM.
+**Done when:** CI or `scripts/check.sh` is run before every merge, and the suite passes on the target VM.
 
 ### 2. Close the chain
 
