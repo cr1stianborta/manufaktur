@@ -42,4 +42,10 @@ EXEC=$(field execution_id <<<"$OUT")
 [[ "$(field status <<<"$OUT")" == awaiting_verification && ! -s "$STATE/evidence/$EXEC/agent.stdout.log" ]] \
   || fail 'block devices are visible to the agent, or /dev/null is unusable'
 
+OUT=$(agent_run proc-sys 'for p in /proc/sys /proc/sysrq-trigger; do
+  [ ! -e $p ] || awk -v p=$p '"'"'$5 == p { options = $6 } END { if (options !~ /^ro/) print p " is writable" }'"'"' /proc/self/mountinfo
+done')
+[[ "$(field status <<<"$OUT")" == awaiting_verification && ! -s "$STATE/evidence/$(field execution_id <<<"$OUT")/agent.stdout.log" ]] \
+  || fail '/proc/sys or /proc/sysrq-trigger is not read-only'
+
 done_testing

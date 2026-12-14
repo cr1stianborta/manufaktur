@@ -44,7 +44,11 @@ done
 for escaped in $(awk '{print $5}' /proc/self/mountinfo); do
   point=$(printf "$(printf '%s' "$escaped" | sed 's/%/%%/g')")
   case "$point" in
-    /dev/*|/proc|/tmp|/tmp/*|/home|/home/*|/root|/root/*|/run|/run/*) continue ;;
+    # Ours, bound just above from the new /proc.
+    /proc/sys|/proc/sysrq-trigger) ;;
+    # The rest are private or writable on purpose, or are host mounts that the
+    # new /dev and /proc cover: unreachable, and `mount` cannot remount them.
+    /dev/*|/proc|/proc/*|/tmp|/tmp/*|/home|/home/*|/root|/root/*|/run|/run/*) continue ;;
   esac
   mount --options-source=mtab -o remount,bind,ro "$point"
 done
