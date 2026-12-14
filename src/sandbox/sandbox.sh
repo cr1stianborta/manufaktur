@@ -6,7 +6,9 @@ time_limit="$1"
 shift
 program="$1"
 shift
-mount --make-rprivate /
+# `--options-source=mtab`: changing an existing mount must not consult
+# /etc/fstab, whose UUID= entries cannot be resolved in here.
+mount --options-source=mtab --make-rprivate /
 mount -t tmpfs -o size=1g tmpfs /tmp
 mkdir -p /tmp/manufaktur /tmp/manufaktur/workspace
 mount --bind /proc/self/cwd /tmp/manufaktur/workspace
@@ -44,7 +46,7 @@ for escaped in $(awk '{print $5}' /proc/self/mountinfo); do
   case "$point" in
     /dev/*|/proc|/tmp|/tmp/*|/home|/home/*|/root|/root/*|/run|/run/*) continue ;;
   esac
-  mount -o remount,bind,ro "$point"
+  mount --options-source=mtab -o remount,bind,ro "$point"
 done
 mount -t tmpfs tmpfs /dev/shm
 
