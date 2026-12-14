@@ -24,3 +24,13 @@ jobs:
       - name: Allow user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: scripts/check.sh
+
+  rocky9:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Allow user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Check on Rocky Linux 9
+        run: docker run --rm --privileged -v "$PWD:/src:ro" rockylinux/rockylinux:9 /src/scripts/ci-rocky.sh
